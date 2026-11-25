@@ -2,6 +2,8 @@
 
 Client Windows indépendant pour le moteur local de Codex. Donne une consigne dans le chat, laisse Codex travailler dans le dossier choisi et retrouve les commandes, fichiers et images produits dans le même fil.
 
+**Ce projet n'a pas été réalisé par OpenAI.** C'est un projet libre et indépendant, fait pour aider ceux qui préfèrent donner une consigne dans une fenêtre plutôt que dans un terminal. Il n'est ni affilié à OpenAI, ni approuvé par OpenAI.
+
 > Version Windows en préparation pour la revue avant publication.
 
 ![Aperçu de Chat pour Codex dans un atelier de démonstration](docs/apercu.png)
