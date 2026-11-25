@@ -1,0 +1,4 @@
+static/vendor/
+__pycache__/
+chat-codex.log
+.swarm/

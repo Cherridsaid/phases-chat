@@ -1,0 +1,85 @@
+# Chat pour Codex
+
+Client Windows indépendant pour le moteur local de Codex. Donne une consigne dans le chat, laisse Codex travailler dans le dossier choisi et retrouve les commandes, fichiers et images produits dans le même fil.
+
+> Version Windows en préparation pour la revue avant publication.
+
+![Aperçu de Chat pour Codex dans un atelier de démonstration](docs/apercu.png)
+
+*Aperçu avec un compte, un dossier et une conversation de démonstration fictifs.*
+
+## Prérequis
+
+- Windows, Python 3.12 avec Tkinter et le lanceur `py`.
+- Le [Codex CLI officiel](https://developers.openai.com/codex/cli/), accessible avec `codex --version`.
+- Microsoft Edge ou Google Chrome pour la fenêtre dédiée. Le navigateur par défaut sert de solution de repli.
+
+## Installer et démarrer
+
+Dans PowerShell, depuis le dossier de l'application :
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe serveur.py
+```
+
+Une fois les dépendances installées, `Lancer-Chat-Codex.bat` ouvre aussi l'application dans une fenêtre dédiée.
+
+Le serveur écoute sur `127.0.0.1`, sur le port `8420` par défaut. Pour ouvrir une deuxième copie de l'application, choisis un autre port avec `CHAT_CODEX_PORT`. Choisis ensuite ton dossier de travail dans l'interface et ouvre une session.
+
+Le menu du modèle décrit les niveaux de raisonnement disponibles et indique le niveau par défaut du modèle. Les niveaux avancés **Max** et **Ultra**, lorsqu'ils sont proposés, consomment le quota plus rapidement.
+
+## Mettre à jour Codex CLI
+
+La carte de version lit la version installée et consulte le registre npm pour connaître la dernière publication. Son bouton de mise à jour installe la version indiquée de `@openai/codex` avec npm. Cette opération modifie aussi le Codex CLI global utilisé dans ton terminal. Termine ton travail avant de lancer la mise à jour, qui redémarre le moteur local.
+
+Pour imposer un délai après chaque publication, copie `reglages.example.json` vers `reglages.json` et règle `delai_maj_heures`. La valeur par défaut est `0`. La variable `CHAT_CODEX_DELAI_MAJ_HEURES` a priorité sur le fichier.
+
+## Se connecter
+
+Utilise ton propre compte. Le panneau **Compte** propose **Se connecter avec ChatGPT** pour un abonnement compatible et un champ **Clé API OpenAI** pour la facturation à l'usage. La connexion est gérée par le moteur Codex local. La disponibilité des modèles et des outils dépend du compte et du mode de connexion.
+
+Pour connecter Codex depuis un terminal, utilise `codex login`. Tu peux vérifier l'état de cette connexion avec `codex login status`. Garde les clés et les fichiers de connexion en dehors du dépôt. La déconnexion s'applique au profil Codex local et peut aussi déconnecter le CLI qui l'utilise.
+
+## Configurer ses sources
+
+Les intégrations mémoire sont facultatives. Pour définir le port ou l'emplacement du coffre Obsidian, copie `config.example.ps1` vers `config.local.ps1`, complète les réglages dont tu as besoin, puis charge-les dans le PowerShell qui lance l'application :
+
+```powershell
+. .\config.local.ps1
+.\.venv\Scripts\python.exe serveur.py
+```
+
+- **Obsidian** lit les notes Markdown du coffre que tu indiques.
+- **MemPalace** passe par le serveur MCP `mempalace` configuré dans ton propre Codex.
+- **Graphify** utilise les rapports dans le dossier de travail et la commande `graphify` locale pour les actualiser.
+
+## Dictée et polices
+
+L'interface et les consignes intégrées sont en français. La dictée est facultative et traite l'audio localement. Pour l'activer, installe le module et télécharge toi-même le modèle avant le premier usage. Ce téléchargement nécessite Internet.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install faster-whisper==1.1.1
+.\.venv\Scripts\python.exe -c "import os; from faster_whisper.utils import download_model; print(download_model(os.environ.get('CHAT_CODEX_DICTEE_MODELE', 'medium')))"
+```
+
+Configure si besoin `CHAT_CODEX_DICTEE_MODELE`, `CHAT_CODEX_DICTEE_LANGUE` et `CHAT_CODEX_DICTEE_VOCABULAIRE` dans le fichier local. La langue est détectée automatiquement quand le réglage est vide. Choisis par exemple `fr` pour forcer le français. Avec un vocabulaire vide, la dictée utilise le modèle sans liste personnalisée.
+
+Les polices de la version actuelle sont demandées à Google Fonts par le navigateur. L'affichage peut inclure des images web citées dans les réponses. Le moteur communique avec le service du modèle choisi.
+
+## Permissions
+
+Le mode **Ignorer les permissions** donne à Codex un accès étendu aux fichiers et commandes accessibles à ton compte Windows, sans demande de confirmation du moteur. Pour découvrir l'application, commence dans un dossier de test et utilise un mode qui demande ton accord. Garde le serveur accessible uniquement depuis ton PC.
+
+## Vérifier le pont
+
+```powershell
+.\.venv\Scripts\python.exe -B test_serveur.py
+```
+
+Ce test vérifie les protections du pont local sans utiliser le moteur connecté. Le portail de connexion et les parcours qui exécutent un vrai tour font l'objet d'essais séparés.
+
+## Licence
+
+La proposition pour le code du projet figure dans [LICENCE-PROPOSEE.md](LICENCE-PROPOSEE.md). Les bibliothèques incluses gardent leurs licences [React et React DOM](static/vendor/LICENSE-react.txt), [Tailwind CSS](static/vendor/LICENSE-tailwindcss.txt) et [HTM](static/vendor/LICENSE-htm.txt).

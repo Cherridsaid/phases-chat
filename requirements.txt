@@ -1,0 +1,5 @@
+# Dépendances de base relevées avec Python 3.12 sur Windows.
+# La dictée facultative a ses propres prérequis, décrits dans le README.
+fastapi==0.141.1
+uvicorn==0.32.1
+websockets==16.0

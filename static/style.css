@@ -1,0 +1,51 @@
+/* Styles de base et présentation du texte riche. */
+body {
+  font-family: "IBM Plex Sans", system-ui, sans-serif;
+  color: #111827;
+  background: #f7f7f4;
+  -webkit-font-smoothing: antialiased;
+}
+.material-symbols-outlined {
+  font-variation-settings: "FILL" 0, "wght" 400, "GRAD" 0, "opsz" 20;
+  font-size: 18px;
+  line-height: 1;
+  display: inline-block;
+  vertical-align: middle;
+  user-select: none;
+}
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #e2e4e8; border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: #cdd0d5; }
+
+/* Longues conversations : le navigateur ne dessine que ce qui est a l'ecran. */
+.element { content-visibility: auto; contain-intrinsic-size: auto 60px; }
+.apparait { animation: apparait 220ms ease-out both; }
+@keyframes apparait { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .apparait { animation: none; } }
+
+/* Texte riche des reponses */
+.md { font-size: 13.5px; line-height: 1.65; color: #1f2937; overflow-wrap: anywhere; }
+.md > * + * { margin-top: 0.7em; }
+.md h1, .md h2, .md h3, .md h4 { font-family: "Bricolage Grotesque", sans-serif; font-weight: 600; color: #111827; letter-spacing: -0.01em; }
+.md h1 { font-size: 17px; } .md h2 { font-size: 15.5px; } .md h3, .md h4 { font-size: 14.5px; }
+.md ul, .md ol { padding-left: 1.3em; }
+.md ul { list-style: none; }
+.md ul > li { position: relative; }
+.md ul > li::before { content: ""; position: absolute; left: -0.95em; top: 0.72em; width: 5px; height: 5px; border-radius: 50%; background: #2447d8; }
+.md ol { list-style: decimal; }
+.md li + li { margin-top: 0.3em; }
+.md code { font-family: "IBM Plex Mono", monospace; font-size: 12px; background: #f7f7f4; border: 1px solid #e5e7eb; border-radius: 5px; padding: 1px 5px; color: #2447d8; }
+.md pre { background: #111827; color: #e5e7eb; border-radius: 10px; padding: 12px 14px; overflow-x: auto; font-family: "IBM Plex Mono", monospace; font-size: 12px; line-height: 1.6; }
+.md a { color: #2447d8; text-decoration: underline; text-underline-offset: 2px; }
+.md blockquote { border-left: 2px solid #e5e7eb; padding-left: 12px; color: #6b7280; }
+.md .tableau { overflow-x: auto; }
+.md table { border-collapse: collapse; font-size: 12.5px; }
+.md th, .md td { border: 1px solid #e5e7eb; padding: 5px 9px; text-align: left; vertical-align: top; }
+.md th { background: #f7f7f4; font-weight: 600; }
+.md.note { font-size: 12.5px; color: #6b7280; }
+
+.sortie { font-family: "IBM Plex Mono", monospace; font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }
+.sortie .plus { color: #047857; background: #ecfdf5; display: block; }
+.sortie .moins { color: #be123c; background: #fff1f2; display: block; }
+textarea { field-sizing: content; }

@@ -1,0 +1,797 @@
+"""Chat local pour Codex : pont entre la page web et le moteur `codex app-server`.
+
+Lancer : double-clic sur Lancer-Chat-Codex.bat (ou `python serveur.py`).
+La page s'ouvre sur http://127.0.0.1:8420 et n'est joignable que depuis ce PC.
+
+Securite (ce pont pilote un agent qui peut lancer des commandes) :
+- ecoute sur 127.0.0.1 seulement, en-tete Host verifie (anti DNS-rebinding) ;
+- WebSocket : origine verifiee + jeton tire au hasard a chaque lancement ;
+- la page ne peut appeler que les methodes de METHODES ;
+- chemins bornes (coffre Obsidian, dossier existant), images controlees.
+"""
+import asyncio
+import hashlib
+import importlib.util
+import io
+import json
+import math
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+import webbrowser
+from urllib.parse import unquote
+from contextlib import asynccontextmanager
+from datetime import datetime
+from http.client import HTTPConnection, HTTPException as ErreurHTTP
+from pathlib import Path
+
+import uvicorn
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+HOTE = "127.0.0.1"
+PORT = int(os.environ.get("CHAT_CODEX_PORT", "8420"))
+RACINE = Path(__file__).resolve().parent
+COFFRE_CONFIGURE = os.environ.get("CHAT_CODEX_COFFRE")
+COFFRE = Path(COFFRE_CONFIGURE).expanduser() if COFFRE_CONFIGURE else None
+SANS_MOTEUR = os.environ.get("CHAT_CODEX_SANS_MOTEUR") == "1"  # pour les tests
+JETON = secrets.token_urlsafe(32)
+ORIGINES = {f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"}
+GRAPHIFY = shutil.which("graphify") or next(
+    (str(p) for p in (Path.home() / ".local" / "bin").glob("graphify*") if p.is_file()), None)
+DOSSIER_IMAGES = Path(tempfile.gettempdir()) / "chat-codex-images"
+DOSSIER_FICHIERS = Path(tempfile.gettempdir()) / "chat-codex-fichiers"
+MAX_IMAGE = 15 * 1024 * 1024
+MAX_FICHIER = 25 * 1024 * 1024
+# Fenetre d'application : Edge ou Chrome en mode « app », avec un profil a part
+# (pas d'extensions, et le processus vit tant que la fenetre est ouverte).
+PROFIL = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / "ChatCodex" / "fenetre"
+NAVIGATEURS = [
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+]
+SERVEUR = None  # uvicorn.Server, pose dans le lancement
+
+if sys.stdout is None:  # lance sans console (pythonw) : le journal va dans un fichier
+    sys.stdout = sys.stderr = open(RACINE / "chat-codex.log", "a", encoding="utf-8", buffering=1)
+
+# Seules methodes que la page a le droit d'envoyer au moteur.
+METHODES = {
+    "thread/start", "thread/resume", "thread/list", "thread/turns/list", "thread/name/set",
+    "thread/archive", "thread/compact/start", "turn/start", "turn/interrupt", "turn/steer",
+    "model/list", "account/rateLimits/read", "mcpServer/tool/call", "skills/list",
+    "thread/fork",
+    # Compte : la connexion est celle du moteur Codex (abonnement ChatGPT ou cle API). Le
+    # pont ne fait que relayer : il ne garde ni ne journalise aucun parametre.
+    "account/read", "account/login/start", "account/login/cancel", "account/logout",
+}
+# Le panneau Memoire ne fait que LIRE MemPalace, par la connexion du moteur
+# (pas de second client : MemPalace ne supporte qu'un ecrivain).
+OUTILS_MCP = {("mempalace", "mempalace_search"), ("mempalace", "mempalace_status")}
+SANS_PARAMS = {"account/rateLimits/read", "account/logout"}
+NOTIFS_IGNOREES = {"turn/moderationMetadata", "hook/started", "remoteControl/status/changed",
+                   "item/reasoning/textDelta"}
+
+
+class Client:
+    """Une page connectee. La file garantit l'ordre des messages (texte en flux)."""
+
+    def __init__(self, ws: WebSocket):
+        self.ws = ws
+        self.file: asyncio.Queue = asyncio.Queue()
+        self.tache = asyncio.create_task(self._vider())
+
+    def poster(self, msg: dict):
+        self.file.put_nowait(json.dumps(msg, ensure_ascii=False))
+
+    async def _vider(self):
+        try:
+            while True:
+                await self.ws.send_text(await self.file.get())
+        except Exception:
+            pass  # page fermee : la boucle de reception fera le menage
+
+
+class Moteur:
+    """Le processus `codex app-server` (JSON-RPC, une ligne par message)."""
+
+    def __init__(self):
+        self.proc = None
+        self.loop = None
+        self.infos = {}
+        self.suivant = 0
+        self.attentes = {}   # id moteur -> Future | (client, id cote page)
+        self.demandes = {}   # id moteur -> demande en attente (autorisation, question, outil)
+        self.tours = set()
+        self.clients = set()
+        self.erreurs = []    # dernieres lignes de stderr, pour le diagnostic
+        self.verrou = threading.Lock()
+
+    def vivant(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def demarrer(self, loop):
+        self.loop = loop
+        # Arguments fixes, aucune donnee venant de la page (pas d'injection possible).
+        self.proc = subprocess.Popen(
+            ["cmd", "/c", "codex", "app-server"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace", bufsize=1,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        threading.Thread(target=self._lire, args=(self.proc,), daemon=True).start()
+        threading.Thread(target=self._lire_erreurs, args=(self.proc,), daemon=True).start()
+
+    def _lire(self, proc):
+        for ligne in proc.stdout:
+            try:
+                msg = json.loads(ligne)
+            except ValueError:
+                continue
+            self.loop.call_soon_threadsafe(self._recu, msg)
+        self.loop.call_soon_threadsafe(self._fin, proc)
+
+    def _fin(self, proc):
+        if proc is not self.proc:
+            return
+        for cible in self.attentes.values():
+            if isinstance(cible, asyncio.Future):
+                if not cible.done():
+                    cible.set_exception(ConnectionError("Le moteur Codex est arrêté."))
+            else:
+                client, id_page = cible
+                client.poster({"type": "reponse", "id": id_page, "error": {"message": "Le moteur Codex est arrêté."}})
+        self.attentes.clear()
+        self.demandes.clear()
+        self.tours.clear()
+        self.diffuser({"type": "moteur_arrete", "erreurs": self.erreurs[-5:]})
+
+    def _lire_erreurs(self, proc):
+        for ligne in proc.stderr:
+            self.erreurs = (self.erreurs + [ligne.rstrip()])[-50:]
+
+    def envoyer(self, msg: dict):
+        # ponytail: ecriture bloquante sur stdin ; passer par une file + thread si le moteur sature.
+        with self.verrou:
+            self.proc.stdin.write(json.dumps(msg) + "\n")
+            self.proc.stdin.flush()
+
+    async def appeler(self, methode: str, params=None, delai=60):
+        fut = self.loop.create_future()
+        self.suivant += 1
+        self.attentes[self.suivant] = fut
+        self.envoyer({"id": self.suivant, "method": methode, "params": params or {}})
+        return await asyncio.wait_for(fut, delai)
+
+    def relayer(self, client: Client, id_page, methode: str, params: dict):
+        self.suivant += 1
+        self.attentes[self.suivant] = (client, id_page)
+        msg = {"id": self.suivant, "method": methode}
+        if methode not in SANS_PARAMS:  # prouve a la sonde : model/list exige `params`, meme vide
+            msg["params"] = params
+        self.envoyer(msg)
+
+    def repondre(self, id_demande, resultat):
+        """La page repond a une demande du moteur (autorisation, question, outil)."""
+        if id_demande in self.demandes:
+            del self.demandes[id_demande]
+            self.envoyer({"id": id_demande, "result": resultat})
+            self.diffuser({"type": "demande_resolue", "id": id_demande})
+
+    def diffuser(self, msg: dict):
+        for c in list(self.clients):
+            c.poster(msg)
+
+    def _recu(self, msg: dict):
+        methode = msg.get("method")
+        if methode and "id" in msg:  # le moteur demande quelque chose
+            demande = {"type": "demande", "id": msg["id"], "method": methode, "params": msg.get("params")}
+            self.demandes[msg["id"]] = demande
+            self.diffuser(demande)
+        elif methode:
+            params = msg.get("params") or {}
+            if methode == "turn/started":
+                self.tours.add(params["turn"]["id"])
+            elif methode == "turn/completed":
+                self.tours.discard(params["turn"]["id"])
+            if methode == "serverRequest/resolved" and params.get("requestId") in self.demandes:
+                del self.demandes[params["requestId"]]
+                self.diffuser({"type": "demande_resolue", "id": params["requestId"]})
+            elif methode not in NOTIFS_IGNOREES:
+                self.diffuser({"type": "notif", "method": methode, "params": params})
+        else:
+            cible = self.attentes.pop(msg.get("id"), None)
+            if isinstance(cible, asyncio.Future):
+                if not cible.done():
+                    cible.set_result(msg)
+            elif cible:
+                client, id_page = cible
+                client.poster({"type": "reponse", "id": id_page, "result": msg.get("result"), "error": msg.get("error")})
+
+    def arreter(self):
+        if not self.vivant():
+            return
+        try:
+            self.proc.stdin.close()  # fin d'entree = arret propre du moteur
+            self.proc.wait(timeout=5)
+        except Exception:
+            subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], capture_output=True)
+
+
+moteur = Moteur()
+
+
+def ouvrir_fenetre():
+    """Ouvre le chat dans sa propre fenetre. Renvoie le processus, ou None (repli : navigateur par defaut)."""
+    url = f"http://{HOTE}:{PORT}"
+    for exe in NAVIGATEURS:
+        if Path(exe).is_file():
+            return subprocess.Popen([exe, f"--app={url}", f"--user-data-dir={PROFIL}", "--no-first-run",
+                                     "--no-default-browser-check", "--window-size=1500,950"])
+    webbrowser.open(url)
+    return None
+
+
+async def demarrer_moteur():
+    if not SANS_MOTEUR:
+        moteur.demarrer(asyncio.get_running_loop())
+        try:
+            rep = await moteur.appeler("initialize", {
+                "clientInfo": {"name": "chat_local_codex", "title": "Chat local Codex", "version": "0.1.0"},
+                "capabilities": {"experimentalApi": True}})  # requis pour l'outil « prochaine etape »
+            if "result" not in rep:
+                raise RuntimeError("Échec de l’initialisation du moteur Codex.")
+            moteur.infos = rep["result"]
+            moteur.envoyer({"method": "initialized"})
+        except (OSError, RuntimeError):
+            await asyncio.to_thread(moteur.arreter)
+            moteur.infos = {}
+            raise
+
+
+@asynccontextmanager
+async def vie(app: FastAPI):
+    veille = None
+    try:
+        await demarrer_moteur()
+        if "--sans-navigateur" not in sys.argv:
+            fenetre = ouvrir_fenetre()
+            if SERVEUR:
+                async def veiller():
+                    # Le lanceur du navigateur peut rendre la main avant la fermeture de la fenêtre.
+                    derniere = time.monotonic()
+                    vue = False
+                    while time.monotonic() - derniere < 15:
+                        await asyncio.sleep(1)
+                        vue = vue or bool(moteur.clients)
+                        if moteur.clients or _version["en_cours"] or (not vue and fenetre and fenetre.poll() is None):
+                            derniere = time.monotonic()
+                    SERVEUR.should_exit = True
+
+                veille = asyncio.create_task(veiller())
+        yield
+    finally:
+        if veille:
+            veille.cancel()
+        moteur.arreter()
+
+
+app = FastAPI(lifespan=vie, docs_url=None, redoc_url=None, openapi_url=None)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+       "font-src https://fonts.gstatic.com; img-src 'self' data: blob: https:; "  # https: = photos du web citees par Codex
+       f"connect-src 'self' ws://127.0.0.1:{PORT} ws://localhost:{PORT}; "
+       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+@app.middleware("http")
+async def entetes(request: Request, suite):
+    rep = await suite(request)
+    rep.headers["Cache-Control"] = "no-store"
+    rep.headers["X-Content-Type-Options"] = "nosniff"
+    rep.headers["Referrer-Policy"] = "no-referrer"
+    rep.headers["Content-Security-Policy"] = CSP
+    return rep
+
+
+def jeton_requis(request: Request):
+    # En-tete maison : une page d'un autre site ne peut pas l'envoyer (pas de CORS ici).
+    if not secrets.compare_digest(request.headers.get("x-jeton", ""), JETON):
+        raise HTTPException(401, "Jeton manquant ou faux")
+
+
+def dossier_valide(cwd: str) -> Path:
+    p = Path(cwd or "")
+    if not cwd or not p.is_absolute() or not p.is_dir():
+        raise HTTPException(400, "Dossier introuvable")
+    return p
+
+
+@app.get("/", response_class=HTMLResponse)
+def page():
+    return (RACINE / "static" / "index.html").read_text(encoding="utf-8").replace("__JETON__", JETON)
+
+
+@app.get("/api/etat", dependencies=[Depends(jeton_requis)])
+def etat():
+    return {"moteur": moteur.vivant(), "infos": moteur.infos, "coffre": COFFRE is not None and COFFRE.is_dir(),
+            "graphify": bool(GRAPHIFY), "erreurs": moteur.erreurs[-5:]}
+
+
+_version = {"quand": 0.0, "info": None, "en_cours": False}
+
+
+def delai_maj_heures() -> float:
+    valeur = os.environ.get("CHAT_CODEX_DELAI_MAJ_HEURES")
+    try:
+        if not valeur:
+            fichier = RACINE / "reglages.json"
+            valeur = json.loads(fichier.read_text(encoding="utf-8-sig")).get("delai_maj_heures", 0) if fichier.exists() else 0
+        delai = float(valeur)
+        if not math.isfinite(delai) or delai < 0:
+            raise ValueError
+        return delai
+    except (AttributeError, OSError, TypeError, ValueError) as err:
+        raise HTTPException(503, "Le délai de mise à jour doit être un nombre positif ou nul.") from err
+
+
+def _commande(*arguments, attente=60) -> str:
+    return subprocess.run(["cmd", "/d", "/c", *arguments], check=True, capture_output=True,
+                          text=True, encoding="utf-8", errors="replace", timeout=attente,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+
+
+def lire_version(forcer: bool = False) -> dict:
+    if not forcer and _version["info"] and time.monotonic() - _version["quand"] < 3600:
+        return _version["info"]
+    info = {"installee": None, "derniere": None, "age_heures": None, "delai_heures": delai_maj_heures(), "attente_heures": 0}
+    try:
+        version = re.search(r"\b\d+\.\d+\.\d+\b", _commande("codex", "--version", attente=20))
+        info["installee"] = version.group() if version else None
+        derniere = json.loads(_commande("npm", "view", "@openai/codex", "dist-tags.latest", "--json"))
+        if isinstance(derniere, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", derniere):
+            info["derniere"] = derniere
+            dates = json.loads(_commande("npm", "view", "@openai/codex", "time", "--json"))
+            publiee = datetime.fromisoformat(dates[derniere])
+            if publiee.utcoffset() is not None:
+                age = (time.time() - publiee.timestamp()) / 3600
+                info["age_heures"] = round(age, 1)
+                info["attente_heures"] = math.ceil(max(0, info["delai_heures"] - age) * 10) / 10
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
+        pass  # Une installation hors ligne peut toujours afficher sa version locale.
+    _version.update(quand=time.monotonic(), info=info)
+    return info
+
+
+@app.get("/api/version", dependencies=[Depends(jeton_requis)])
+async def version():
+    return await asyncio.to_thread(lire_version)
+
+
+@app.post("/api/maj", dependencies=[Depends(jeton_requis)])
+async def mise_a_jour():
+    if _version["en_cours"] or moteur.tours or moteur.attentes or moteur.demandes:
+        raise HTTPException(409, "Attends la fin de l’opération en cours.")
+    _version["en_cours"] = True
+    try:
+        info = await asyncio.to_thread(lire_version, True)
+        if not info["derniere"] or not info["installee"]:
+            raise HTTPException(503, "Impossible de vérifier les versions de Codex.")
+        if tuple(map(int, info["derniere"].split("."))) <= tuple(map(int, info["installee"].split("."))):
+            raise HTTPException(409, "La version installée est à jour.")
+        if info["delai_heures"] and info["age_heures"] is None:
+            raise HTTPException(503, "Impossible de vérifier la date de publication.")
+        if info["attente_heures"] > 0:
+            raise HTTPException(409, f"Délai de prudence : attends encore {math.ceil(info['attente_heures'])} h.")
+        if moteur.tours or moteur.attentes or moteur.demandes:
+            raise HTTPException(409, "Le moteur travaille encore.")
+        await asyncio.to_thread(moteur.arreter)
+        try:
+            await asyncio.to_thread(_commande, "npm", "install", "-g", "@openai/codex@" + info["derniere"], attente=600)
+        finally:
+            _version["info"] = None
+            await demarrer_moteur()
+        apres = await asyncio.to_thread(lire_version, True)
+        if apres["installee"] != info["derniere"]:
+            raise HTTPException(502, "La version installée ne correspond pas à la mise à jour demandée.")
+        return apres
+    except (OSError, RuntimeError, subprocess.SubprocessError) as err:
+        raise HTTPException(502, "La mise à jour ou la relance de Codex a échoué.") from err
+    finally:
+        _version["en_cours"] = False
+        moteur.diffuser({"type": "pret", "vivant": moteur.vivant(), "infos": moteur.infos,
+                        "demandes": list(moteur.demandes.values())})
+
+
+@app.get("/api/dossier", dependencies=[Depends(jeton_requis)])
+def dossier(chemin: str = ""):
+    p = Path(chemin)
+    return {"existe": bool(chemin) and p.is_absolute() and p.is_dir()}
+
+
+# ---------------------------------------------------------------- memoire
+def ailes_du_coffre() -> list[str]:
+    """Les ailes : dossiers a la racine du coffre (sans les dossiers caches ou techniques)."""
+    if COFFRE is None or not COFFRE.is_dir():
+        return []
+    return sorted(p.name for p in COFFRE.iterdir() if p.is_dir() and p.name[:1] not in "._")
+
+
+def aile_du_dossier(cwd: str, ailes: list[str] | None = None) -> str:
+    """Préfère le nom exact, puis un préfixe unique. Par défaut, utilise global."""
+    ailes = ailes_du_coffre() if ailes is None else ailes
+    nom = re.sub(r"[^a-z0-9]+", "-", Path(cwd or "").name.lower()).strip("-")
+    if nom in ailes:
+        return nom
+    proches = [a for a in ailes if nom and (a.startswith(nom + "-") or nom.startswith(a + "-"))]
+    return proches[0] if len(proches) == 1 else "global"
+
+
+@app.get("/api/memoire/obsidian", dependencies=[Depends(jeton_requis)])
+def obsidian(cwd: str = "", aile: str = ""):
+    ailes = ailes_du_coffre()
+    # Aile choisie dans le chat : acceptee seulement si c'est une aile du coffre.
+    aile = aile if aile in ailes else aile_du_dossier(cwd, ailes)
+    base = COFFRE / aile if COFFRE is not None else None
+    if base is None or not base.is_dir():
+        return {"aile": aile, "coffre": False, "notes": [], "ailes": ailes}
+    notes = sorted(base.rglob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True)[:8]
+    return {"aile": aile, "coffre": True, "ailes": ailes, "notes": [
+        {"nom": p.name, "chemin": p.relative_to(COFFRE).as_posix(), "maj": int(p.stat().st_mtime)} for p in notes]}
+
+
+@app.get("/api/memoire/note", dependencies=[Depends(jeton_requis)])
+def note(chemin: str):
+    if COFFRE is None:
+        raise HTTPException(404, "Note introuvable")
+    racine = COFFRE.resolve()
+    p = (racine / chemin).resolve()
+    # Garde : uniquement une note .md situee DANS le coffre (pas de ../ ni de chemin absolu).
+    if racine not in p.parents or p.suffix.lower() != ".md" or not p.is_file():
+        raise HTTPException(404, "Note introuvable")
+    return {"nom": p.name, "texte": p.read_text(encoding="utf-8", errors="replace")[:200_000]}
+
+
+@app.get("/api/memoire/graphify", dependencies=[Depends(jeton_requis)])
+def graphify_etat(cwd: str = ""):
+    p = dossier_valide(cwd)
+    rapport, graphe = p / "graphify-out" / "GRAPH_REPORT.md", p / "graphify-out" / "graph.json"
+    info = {"present": rapport.is_file(), "outil": bool(GRAPHIFY)}
+    if graphe.is_file() and graphe.stat().st_size < 30_000_000:
+        try:
+            g = json.loads(graphe.read_text(encoding="utf-8"))
+            info["noeuds"] = len(g.get("nodes", []))
+            info["liens"] = len(g.get("links", g.get("edges", [])))
+        except ValueError:
+            pass
+    if rapport.is_file():
+        info["maj"] = int(rapport.stat().st_mtime)
+        info["extrait"] = rapport.read_text(encoding="utf-8", errors="replace")[:3000]
+    return info
+
+
+@app.post("/api/memoire/graphify", dependencies=[Depends(jeton_requis)])
+async def graphify_maj(corps: dict):
+    p = dossier_valide(corps.get("cwd", ""))
+    if not GRAPHIFY:
+        raise HTTPException(503, "graphify introuvable sur ce PC")
+    # Commande fixe ; le dossier passe par `cwd`, jamais dans la ligne de commande.
+    args = [GRAPHIFY, "update", "."]  # extraction du code, sans appel a un modele
+    r = await asyncio.to_thread(subprocess.run, args, cwd=p, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=900)
+    return {"code": r.returncode, "sortie": (r.stdout + r.stderr)[-2000:]}
+
+
+# ---------------------------------------------------------------- images collees
+SIGNATURES = {b"\x89PNG\r\n\x1a\n": ".png", b"\xff\xd8\xff": ".jpg", b"GIF87a": ".gif", b"GIF89a": ".gif"}
+TYPES_IMAGE = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
+
+
+def type_image(tete: bytes) -> str | None:
+    """Extension d'apres les premiers octets (le nom du fichier ne prouve rien)."""
+    ext = next((e for sig, e in SIGNATURES.items() if tete.startswith(sig)), None)
+    return ".webp" if not ext and tete[:4] == b"RIFF" and tete[8:12] == b"WEBP" else ext
+
+
+@app.get("/api/image/voir", dependencies=[Depends(jeton_requis)])
+def voir_image(chemin: str):
+    """Affiche dans le chat une image du PC (generee ou citee par Codex). Images seulement."""
+    p = Path(chemin)
+    if not p.is_absolute() or p.suffix.lower() not in TYPES_IMAGE or not p.is_file() or p.stat().st_size > 40_000_000:
+        raise HTTPException(404, "Image introuvable")
+    with open(p, "rb") as f:
+        ext = type_image(f.read(12))
+    if not ext:  # un fichier renomme en .png ne sort pas d'ici
+        raise HTTPException(415, "Ce fichier n'est pas une image")
+    return FileResponse(p, media_type=TYPES_IMAGE[ext])
+
+
+@app.post("/api/image", dependencies=[Depends(jeton_requis)])
+async def image(request: Request):
+    if int(request.headers.get("content-length") or 0) > MAX_IMAGE:
+        raise HTTPException(413, "Image trop lourde (15 Mo max)")
+    corps = await request.body()
+    if len(corps) > MAX_IMAGE:
+        raise HTTPException(413, "Image trop lourde (15 Mo max)")
+    # Type decide par le CONTENU, nom de fichier tire au hasard cote serveur.
+    ext = type_image(corps[:12])
+    if not ext:
+        raise HTTPException(415, "Ce fichier n'est pas une image PNG, JPEG, GIF ou WebP")
+    DOSSIER_IMAGES.mkdir(exist_ok=True)
+    chemin = DOSSIER_IMAGES / f"{uuid.uuid4().hex}{ext}"
+    chemin.write_bytes(corps)
+    return {"chemin": str(chemin)}
+
+
+# ---------------------------------------------------------------- dictee
+# La transcription utilise un modèle installé localement.
+MAX_SON = 25 * 1024 * 1024
+MODELE_DICTEE = os.environ.get("CHAT_CODEX_DICTEE_MODELE", "medium")
+LANGUE_DICTEE = os.environ.get("CHAT_CODEX_DICTEE_LANGUE", "").strip() or None
+VOCABULAIRE = os.environ.get("CHAT_CODEX_DICTEE_VOCABULAIRE", "").strip() or None
+SIGNATURES_SON = (b"\x1a\x45\xdf\xa3", b"OggS", b"RIFF")  # WebM (micro du navigateur), Ogg, WAV
+_dictee = {"modele": None, "appareil": None, "verrou": threading.Lock()}
+
+
+def charger_dictee(appareil: str):
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")  # jamais de telechargement
+    from faster_whisper import WhisperModel
+    calcul = "float16" if appareil == "cuda" else "int8"
+    _dictee["modele"] = WhisperModel(MODELE_DICTEE, device=appareil, compute_type=calcul, local_files_only=True)
+    _dictee["appareil"] = appareil
+    return _dictee["modele"]
+
+
+def transcrire(son: bytes) -> str:
+    def lire(modele):
+        segments, _ = modele.transcribe(io.BytesIO(son), language=LANGUE_DICTEE, vad_filter=True, initial_prompt=VOCABULAIRE)
+        return " ".join(s.text.strip() for s in segments).strip()
+
+    with _dictee["verrou"]:  # une transcription a la fois
+        try:
+            return lire(_dictee["modele"] or charger_dictee("cuda"))
+        except Exception:
+            if _dictee["appareil"] == "cpu":
+                raise
+            return lire(charger_dictee("cpu"))  # carte graphique absente ou pleine : processeur
+
+
+@app.post("/api/dictee/prepare", dependencies=[Depends(jeton_requis)])
+def dictee_prepare():
+    """Charge le modele PENDANT que l'utilisateur parle : le premier chargement prend
+    quelques secondes, autant qu'elles passent pendant la phrase."""
+    def charger():
+        with _dictee["verrou"]:
+            if _dictee["modele"] is None:
+                for appareil in ("cuda", "cpu"):
+                    try:
+                        charger_dictee(appareil)
+                        break
+                    except Exception:
+                        continue  # l'erreur, s'il y en a une, sortira a la transcription
+
+    if importlib.util.find_spec("faster_whisper") is not None:
+        threading.Thread(target=charger, daemon=True).start()
+    return {"ok": True}
+
+
+@app.post("/api/dictee", dependencies=[Depends(jeton_requis)])
+async def dictee(request: Request):
+    if int(request.headers.get("content-length") or 0) > MAX_SON:
+        raise HTTPException(413, "Enregistrement trop long (25 Mo max)")
+    corps = await request.body()
+    if len(corps) > MAX_SON:
+        raise HTTPException(413, "Enregistrement trop long (25 Mo max)")
+    if not corps.startswith(SIGNATURES_SON):
+        raise HTTPException(415, "Ce n'est pas un enregistrement audio")
+    if importlib.util.find_spec("faster_whisper") is None:
+        raise HTTPException(501, "La dictée locale n'est pas disponible : le module faster-whisper manque.")
+    try:
+        return {"texte": await asyncio.to_thread(transcrire, corps)}
+    except Exception as err:
+        raise HTTPException(500, f"La transcription a échoué : {err}")
+
+
+@app.post("/api/fichier", dependencies=[Depends(jeton_requis)])
+async def fichier(request: Request):
+    """Fichier glisse dans la page : le navigateur ne donne pas son chemin, on en garde une copie."""
+    if int(request.headers.get("content-length") or 0) > MAX_FICHIER:
+        raise HTTPException(413, "Fichier trop lourd (25 Mo max). Passe par + puis « Ajouter des fichiers ».")
+    corps = await request.body()
+    if len(corps) > MAX_FICHIER:
+        raise HTTPException(413, "Fichier trop lourd (25 Mo max). Passe par + puis « Ajouter des fichiers ».")
+    # Nom nettoye, range dans un dossier tire au hasard : aucun chemin choisi par la page.
+    nom = re.sub(r"[^\w .()\-]", "_", Path(unquote(request.headers.get("x-nom", ""))).name)[:120] or "fichier"
+    dossier = DOSSIER_FICHIERS / uuid.uuid4().hex
+    dossier.mkdir(parents=True)
+    (dossier / nom).write_bytes(corps)
+    return {"chemin": str(dossier / nom), "nom": nom}
+
+
+# ---------------------------------------------------------------- fenetre Windows de choix
+VERROU_CHOIX = threading.Lock()
+
+
+def _choisir(genre: str) -> list[str]:
+    import tkinter
+    from tkinter import filedialog
+    with VERROU_CHOIX:  # une seule fenetre de choix a la fois
+        racine = tkinter.Tk()
+        racine.withdraw()
+        racine.attributes("-topmost", True)
+        try:
+            if genre == "dossier":
+                choix = filedialog.askdirectory(parent=racine, title="Choisir un dossier")
+                return [choix] if choix else []
+            return list(filedialog.askopenfilenames(parent=racine, title="Choisir des fichiers ou des photos"))
+        finally:
+            racine.destroy()
+
+
+@app.post("/api/choisir", dependencies=[Depends(jeton_requis)])
+async def choisir(corps: dict):
+    """Ouvre la vraie fenetre Windows : c'est la personne devant le PC qui choisit, la page ne lit rien d'elle-meme."""
+    chemins = await asyncio.to_thread(_choisir, "dossier" if corps.get("genre") == "dossier" else "fichiers")
+    return {"chemins": [str(Path(c)) for c in chemins]}
+
+
+# ---------------------------------------------------------------- pont WebSocket
+def motif_refus(methode, params) -> str | None:
+    if methode not in METHODES:
+        return f"Méthode non autorisée : {methode}"
+    if methode == "mcpServer/tool/call" and (params.get("server"), params.get("tool")) not in OUTILS_MCP:
+        return "Outil non autorisé depuis le panneau Mémoire"
+    if _version["en_cours"] or (SERVEUR and SERVEUR.should_exit):
+        return "Codex est en cours de relance."
+    if not moteur.vivant():
+        return "Le moteur Codex est arrêté. Relance le chat."
+    return None
+
+
+@app.websocket("/ws")
+async def pont(ws: WebSocket):
+    if ws.headers.get("origin") not in ORIGINES:  # une page d'un autre site ne passe pas
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    try:
+        premier = json.loads(await asyncio.wait_for(ws.receive_text(), 10))
+        ok = secrets.compare_digest(str(premier.get("jeton", "")), JETON)
+    except Exception:
+        ok = False
+    if not ok:
+        await ws.close(code=1008)
+        return
+    client = Client(ws)
+    moteur.clients.add(client)
+    client.poster({"type": "pret", "vivant": moteur.vivant(), "infos": moteur.infos,
+                   "demandes": list(moteur.demandes.values())})
+    try:
+        while True:
+            msg = json.loads(await ws.receive_text())
+            if msg.get("type") == "appel":
+                params = msg.get("params") or {}
+                refus = motif_refus(msg.get("method"), params)
+                if refus:
+                    client.poster({"type": "reponse", "id": msg.get("id"), "error": {"message": refus}})
+                else:
+                    moteur.relayer(client, msg.get("id"), msg["method"], params)
+            elif msg.get("type") == "reponse_demande":
+                moteur.repondre(msg.get("id"), msg.get("result"))
+    except (WebSocketDisconnect, ValueError, RuntimeError):
+        pass
+    finally:
+        moteur.clients.discard(client)
+        client.tache.cancel()
+
+
+app.mount("/static", StaticFiles(directory=RACINE / "static"), name="static")
+
+
+FICHIER_PID = RACINE / ("chat-codex.pid" if PORT == 8420 else f"chat-codex-{PORT}.pid")
+INSTANCE = secrets.token_hex(32)
+SOURCES = [Path(__file__), RACINE / "static" / "app.js", RACINE / "static" / "index.html", RACINE / "static" / "style.css"]
+
+
+def dates_sources():
+    return [p.stat().st_mtime_ns if p.is_file() else None for p in SOURCES]
+
+
+DATES_LANCEMENT = dates_sources()
+
+
+def cle_instance(instance):
+    # Une copie du dossier ou un ancien fichier PID ne peuvent pas arrêter le serveur.
+    return hashlib.sha256(f"{os.path.normcase(str(RACINE))}\0{PORT}\0{instance}".encode()).hexdigest()
+
+
+@app.post("/api/instance/relancer")
+async def instance_relancer(request: Request):
+    if not secrets.compare_digest(request.headers.get("x-instance", ""), cle_instance(INSTANCE)):
+        raise HTTPException(401, "Instance inconnue.")
+    remplacer = dates_sources() != DATES_LANCEMENT
+    if remplacer:
+        if _version["en_cours"] or moteur.tours or moteur.demandes or moteur.attentes:
+            raise HTTPException(409, "Attends la fin du travail en cours avant de relancer le chat.")
+        if SERVEUR is None:
+            raise HTTPException(409, "Redémarre le serveur depuis son lanceur.")
+        SERVEUR.should_exit = True
+    return {"pid": os.getpid(), "remplacer": remplacer}
+
+
+def relancer_instance() -> bool | None:
+    connexion = HTTPConnection(HOTE, PORT, timeout=2)
+    try:
+        marqueur = json.loads(FICHIER_PID.read_text(encoding="utf-8"))
+        connexion.request("POST", "/api/instance/relancer", headers={"X-Instance": cle_instance(marqueur["instance"])})
+        reponse = connexion.getresponse()
+        if reponse.status == 409:
+            raise RuntimeError("Le chat travaille encore. Réessaie après la fin de l'opération.")
+        if reponse.status == 200:
+            info = json.loads(reponse.read(1024))
+            if info["pid"] == marqueur["pid"] and isinstance(info["remplacer"], bool):
+                return info["remplacer"]
+    except (OSError, ErreurHTTP, ValueError, KeyError, TypeError):
+        pass
+    finally:
+        connexion.close()
+    return None
+
+
+def lancer():
+    global SERVEUR
+    with socket.socket() as sock:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            sock.bind((HOTE, PORT))
+        except OSError:
+            remplacer = relancer_instance()
+            if remplacer is None:
+                raise RuntimeError(f"Le port {PORT} est occupé. Choisis un autre CHAT_CODEX_PORT.")
+            if not remplacer:
+                if "--sans-navigateur" not in sys.argv:
+                    ouvrir_fenetre()
+                return
+            for _ in range(100):
+                time.sleep(0.1)
+                try:
+                    sock.bind((HOTE, PORT))
+                    break
+                except OSError:
+                    continue
+            else:
+                raise RuntimeError("Le port est encore occupé après la demande de relance.")
+        marqueur = json.dumps({"pid": os.getpid(), "instance": INSTANCE})
+        FICHIER_PID.write_text(marqueur, encoding="utf-8")
+        print(f"Chat local Codex : http://{HOTE}:{PORT}  (ferme la fenêtre du chat pour arrêter)")
+        try:
+            SERVEUR = uvicorn.Server(uvicorn.Config(app, host=HOTE, port=PORT, log_level="warning"))
+            # Le lanceur garde le port réservé jusqu'au retrait de son propre marqueur.
+            with sock.dup() as ecoute:
+                SERVEUR.run(sockets=[ecoute])
+        finally:
+            try:
+                if FICHIER_PID.read_text(encoding="utf-8") == marqueur:
+                    FICHIER_PID.unlink()
+            except FileNotFoundError:
+                pass
+
+
+if __name__ == "__main__":
+    try:
+        lancer()
+    except RuntimeError as erreur:
+        sys.exit(str(erreur))
