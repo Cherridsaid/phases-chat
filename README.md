@@ -80,6 +80,12 @@ Le mode **Ignorer les permissions** donne à Codex un accès étendu aux fichier
 
 Ce test vérifie les protections du pont local sans utiliser le moteur connecté. Le portail de connexion et les parcours qui exécutent un vrai tour font l'objet d'essais séparés.
 
+## Projet indépendant
+
+Chat pour Codex est un projet indépendant. Il n'est ni affilié à OpenAI, ni approuvé ou soutenu par OpenAI. « Codex », « ChatGPT » et « OpenAI » sont des marques d'OpenAI, citées ici uniquement pour indiquer avec quel moteur l'application fonctionne. L'application n'inclut ni le moteur Codex ni aucun logo d'OpenAI : chaque utilisateur installe Codex lui-même et l'utilise avec son propre compte, selon les conditions d'OpenAI.
+
+Le code et la documentation ont été écrits avec l'assistance d'outils d'intelligence artificielle, puis relus et testés.
+
 ## Licence
 
 La proposition pour le code du projet figure dans [LICENCE-PROPOSEE.md](LICENCE-PROPOSEE.md). Les bibliothèques incluses gardent leurs licences [React et React DOM](static/vendor/LICENSE-react.txt), [Tailwind CSS](static/vendor/LICENSE-tailwindcss.txt) et [HTM](static/vendor/LICENSE-htm.txt).
