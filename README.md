@@ -72,7 +72,7 @@ L'interface et les consignes intégrées sont en français. La dictée est facul
 
 Configure si besoin `CHAT_CODEX_DICTEE_MODELE`, `CHAT_CODEX_DICTEE_LANGUE` et `CHAT_CODEX_DICTEE_VOCABULAIRE` dans le fichier local. La langue est détectée automatiquement quand le réglage est vide. Choisis par exemple `fr` pour forcer le français. Avec un vocabulaire vide, la dictée utilise le modèle sans liste personnalisée.
 
-Les polices sont demandées à Google Fonts par le navigateur, une fois l'interface affichée : sans accès à Google, l'application fonctionne avec les polices du système. L'affichage peut inclure des images web citées dans les réponses. Le moteur communique avec le service du modèle choisi.
+Les polices sont demandées à Google Fonts par le navigateur, une fois l'interface lancée, pour ne pas retarder son affichage. Sans accès à Google Fonts, le texte utilise les polices du système et les icônes peuvent apparaître sous forme de mots. L'affichage peut inclure des images web citées dans les réponses. Le moteur communique avec le service du modèle choisi.
 
 ## Permissions
 
