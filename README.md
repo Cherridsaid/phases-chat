@@ -90,4 +90,4 @@ Le code et la documentation ont été écrits avec l'assistance d'outils d'intel
 
 ## Licence
 
-La proposition pour le code du projet figure dans [LICENCE-PROPOSEE.md](LICENCE-PROPOSEE.md). Les bibliothèques incluses gardent leurs licences [React et React DOM](static/vendor/LICENSE-react.txt), [Tailwind CSS](static/vendor/LICENSE-tailwindcss.txt) et [HTM](static/vendor/LICENSE-htm.txt).
+Le code et la documentation du projet sont publiés sous [licence MIT](LICENSE) : tu peux les utiliser, les modifier et les redistribuer librement, à condition de conserver la mention de droit d'auteur et le texte de la licence. Les bibliothèques incluses gardent leurs licences [React et React DOM](static/vendor/LICENSE-react.txt), [Tailwind CSS](static/vendor/LICENSE-tailwindcss.txt) et [HTM](static/vendor/LICENSE-htm.txt).
