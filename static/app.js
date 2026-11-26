@@ -43,7 +43,7 @@
   const gardeVide = () => ({ total: 0, bloques: 0, echecs: 0, details: VIDE });
   const sessionVide = () => ({ items: VIDE, enCours: null, plan: null, usage: null, garde: gardeVide(), prochaine: null, charge: false, dansMoteur: false, curseur: null, erreur: null, collab: "default" });
   let etat = {
-    connexion: "connexion", // connexion | pret | coupe | arrete
+    connexion: "connexion", erreurMoteur: null, // connexion | pret | coupe | arrete
     fils: VIDE, curseurFils: null, actif: null, sessions: {}, demandes: VIDE, pieces: VIDE, modeles: VIDE, limites: null, mcp: {}, erreur: null,
     compte: undefined, compteRequis: false, connexionCompte: null, // undefined = pas encore lu
     reglages: { mode: "accepter", modele: null, effort: null, rapide: false, dossier: "", epingles: [], ...lireReglages() },
@@ -122,9 +122,12 @@
     }
     if (msg.type === "demande") return traiterDemande(msg);
     if (msg.type === "demande_resolue") return maj((e) => ({ ...e, demandes: e.demandes.filter((d) => d.id !== msg.id) }));
-    if (msg.type === "moteur_arrete") return maj((e) => ({ ...e, connexion: "arrete" }));
+    if (msg.type === "moteur_arrete") {
+      return maj((e) => ({ ...e, connexion: "arrete", erreurMoteur: msg.erreurs?.at(-1) || null }));
+    }
     if (msg.type === "pret") {
-      maj((e) => ({ ...e, connexion: msg.vivant ? "pret" : "arrete", demandes: VIDE }));
+      const connexion = msg.initialisation ? "connexion" : msg.vivant ? "pret" : "arrete";
+      maj((e) => ({ ...e, connexion, erreurMoteur: connexion === "arrete" ? msg.erreurs?.at(-1) || null : null, demandes: VIDE }));
       (msg.demandes || []).forEach(traiterDemande);
       if (msg.vivant) lireCompte();
       if (msg.vivant) demarrage().then(() => { if (dejaConnecte) resynchroniser(); dejaConnecte = true; });
@@ -945,8 +948,9 @@
   function Centre() {
     const actif = utiliser((e) => e.actif), fil = utiliser((e) => e.fils.find((f) => f.id === e.actif)) || null;
     const enCours = utiliser((e) => !!(e.sessions[e.actif] && e.sessions[e.actif].enCours)), connexion = utiliser((e) => e.connexion), erreur = utiliser((e) => e.erreur);
+    const erreurMoteur = utiliser((e) => e.erreurMoteur);
     const sansCompte = utiliser((e) => e.compte === null && e.compteRequis);
-    const bandeau = connexion === "coupe" ? "Connexion au chat perdue. Nouvelle tentative…" : connexion === "arrete" ? "Le moteur Codex est arrêté. Ferme la fenêtre noire du chat et relance le raccourci." : connexion === "connexion" ? "Connexion au moteur Codex…"
+    const bandeau = connexion === "coupe" ? "Connexion au chat perdue. Nouvelle tentative…" : connexion === "arrete" ? "Le moteur Codex est arrêté. Relance l’application depuis le fichier du Bureau." : connexion === "connexion" ? "Connexion au moteur Codex…"
       : sansCompte ? "Codex n'est pas connecté. Connecte-toi dans la colonne de droite : abonnement ChatGPT ou clé API." : "";
     const [survol, setSurvol] = useState(false);
     const glisse = (ev) => { if ([...ev.dataTransfer.types].includes("Files")) { ev.preventDefault(); setSurvol(true); } };
@@ -956,11 +960,12 @@
         <div className="flex items-center gap-2 min-w-0">
           <h1 className="font-heading font-semibold text-[14px] truncate">${fil ? titreFil(fil) : "Nouvelle session"}</h1>
           ${enCours ? html`<span className="text-[11px] font-mono bg-cobalt-light text-cobalt border border-cobalt/20 px-2 py-0.5 rounded-full flex items-center gap-1.5 flex-shrink-0"><span className="w-1.5 h-1.5 rounded-full bg-cobalt animate-pulse"></span>Travaille</span>`
-            : html`<span className="text-[11px] font-mono bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full flex items-center gap-1.5 flex-shrink-0"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>Prêt</span>`}
+            : connexion === "pret" ? html`<span className="text-[11px] font-mono bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full flex items-center gap-1.5 flex-shrink-0"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>Prêt</span>` : null}
         </div>
         ${fil ? html`<span className="text-[11.5px] font-mono text-mutedText truncate" title=${fil.cwd}>${fil.cwd}</span>` : null}
       </header>
       ${bandeau ? html`<div className="px-6 py-2 bg-amber-50 border-b border-amberWarn/30 text-amberWarn text-[12.5px] flex items-center gap-2"><${Icone} n="sync_problem" c="text-[16px]" />${bandeau}</div>` : null}
+      ${connexion === "arrete" && erreurMoteur ? html`<details className="px-6 py-2 border-b border-borderSubtle text-[12px] flex-shrink-0"><summary className="cursor-pointer">Détail du démarrage de Codex</summary><p className="mt-1 break-words font-mono">${erreurMoteur}</p></details>` : null}
       ${erreur ? html`<div className="px-6 py-2 bg-rose-50 border-b border-rose-200 text-rose-700 text-[12.5px] flex items-center justify-between gap-3"><span className="flex items-center gap-2 min-w-0"><${Icone} n="error" c="text-[16px] flex-shrink-0" /><span className="truncate">${erreur}</span></span><button type="button" onClick=${() => maj((e) => ({ ...e, erreur: null }))} className="hover:text-rose-900 flex-shrink-0"><${Icone} n="close" c="text-[16px]" /></button></div>` : null}
       ${actif ? html`<${Conversation} fil=${actif} />` : html`<div className="flex-1 overflow-y-auto"><${Accueil} /></div>`}
       <${Saisie} />
@@ -1164,4 +1169,14 @@
   }
   ReactDOM.createRoot(document.getElementById("racine")).render(html`<${App} />`);
   connecter();
+  // Les polices distantes se chargent après le démarrage du chat local.
+  for (const href of [
+    "https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;450;500;600&display=swap",
+    "https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&display=block",
+  ]) {
+    const lien = document.createElement("link");
+    lien.rel = "stylesheet";
+    lien.href = href;
+    document.head.append(lien);
+  }
 })();

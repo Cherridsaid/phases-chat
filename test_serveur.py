@@ -1,4 +1,5 @@
-"""Vérifie le pont local sur un port réservé au test, sans compte ni moteur Codex."""
+"""Vérifie le pont local sur un port réservé au test, sans compte ni moteur Codex réel."""
+import asyncio
 import json
 import os
 import re
@@ -25,13 +26,13 @@ import serveur
 
 
 @contextmanager
-def pont_test():
+def pont_test(sans_moteur=True):
     with socket.socket() as prise, tempfile.TemporaryDirectory() as temp:
         prise.bind(("127.0.0.1", 0))
         port = prise.getsockname()[1]
         base = f"http://127.0.0.1:{port}"
         service = uvicorn.Server(uvicorn.Config(serveur.app, log_level="warning"))
-        with (patch.multiple(serveur, PORT=port, ORIGINES={base}, SANS_MOTEUR=True,
+        with (patch.multiple(serveur, PORT=port, ORIGINES={base}, SANS_MOTEUR=sans_moteur,
                              COFFRE=None, DOSSIER_IMAGES=Path(temp) / "images",
                              FICHIER_PID=Path(temp) / "chat-codex.pid"),
               patch.object(sys, "argv", [__file__, "--sans-navigateur"])):
@@ -160,6 +161,34 @@ def verifier_relance(http):
             assert code == 200 and json.loads(corps)["remplacer"] and faux_serveur.should_exit
 
 
+def verifier_demarrage_moteur_indisponible():
+    terminer = threading.Event()
+
+    async def demarrer():
+        await asyncio.to_thread(terminer.wait, 5)
+        raise ConnectionError("Échec de démarrage simulé")
+
+    with (patch.object(serveur, "demarrer_moteur", side_effect=demarrer),
+          patch.object(serveur.moteur, "erreurs", []),
+          patch.object(serveur.JOURNAL, "error"),
+          pont_test(sans_moteur=False) as base):
+        try:
+            code, page = requete(base, "/")
+            assert code == 200, "la page doit répondre pendant l'initialisation de Codex"
+            jeton = re.search(r'name="jeton" content="([^"]+)"', page.decode()).group(1)
+            with connect(base.replace("http://", "ws://") + "/ws", origin=base, open_timeout=5) as ws:
+                ws.send(json.dumps({"jeton": jeton}))
+                etat = json.loads(ws.recv(timeout=5))
+                assert etat["initialisation"] and not etat["vivant"]
+                terminer.set()
+                etat = json.loads(ws.recv(timeout=5))
+                assert not etat["initialisation"] and not etat["vivant"]
+                assert "Échec de démarrage simulé" in etat["erreurs"]
+            assert requete(base, "/")[0] == 200, "la page doit rester ouverte après l'échec du moteur"
+        finally:
+            terminer.set()
+
+
 def main():
     with pont_test() as base:
         def http(chemin, entetes=None, corps=None):
@@ -203,9 +232,11 @@ def main():
                 assert "non autoris" in rep["error"]["message"], f"{methode} doit etre refusee par la liste blanche"
         verifier_mise_a_jour(http, J)
         verifier_relance(http)
+    verifier_demarrage_moteur_indisponible()
     print("OK : 20 contrôles HTTP et WebSocket.")
     print("OK : lecture de version, délai, date inconnue, échec et reprise de la mise à jour simulée.")
     print("OK : un autre dossier ou un ancien PID ne remplace pas le serveur.")
+    print("OK : la page reste accessible si le moteur tarde ou échoue au démarrage.")
 
 
 if __name__ == "__main__":

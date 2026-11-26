@@ -14,6 +14,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import logging
 import math
 import os
 import re
@@ -63,6 +64,7 @@ NAVIGATEURS = [
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
 ]
 SERVEUR = None  # uvicorn.Server, pose dans le lancement
+JOURNAL = logging.getLogger("uvicorn.error")
 
 if sys.stdout is None:  # lance sans console (pythonw) : le journal va dans un fichier
     sys.stdout = sys.stderr = open(RACINE / "chat-codex.log", "a", encoding="utf-8", buffering=1)
@@ -111,6 +113,7 @@ class Moteur:
         self.proc = None
         self.loop = None
         self.infos = {}
+        self.initialisation = False
         self.suivant = 0
         self.attentes = {}   # id moteur -> Future | (client, id cote page)
         self.demandes = {}   # id moteur -> demande en attente (autorisation, question, outil)
@@ -122,24 +125,39 @@ class Moteur:
     def vivant(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
+    def etat_pont(self):
+        return {"type": "pret", "vivant": self.vivant() and not self.initialisation,
+                "initialisation": self.initialisation, "infos": self.infos,
+                "demandes": list(self.demandes.values()), "erreurs": self.erreurs[-5:]}
+
     def demarrer(self, loop):
         self.loop = loop
+        self.erreurs = []
+        environnement = os.environ.copy()
+        # Utilise le dossier Codex habituel lorsque la résolution du profil Windows échoue.
+        profil = environnement.get("USERPROFILE")
+        if os.name == "nt" and profil and not environnement.get("CODEX_HOME"):
+            dossier_codex = Path(profil) / ".codex"
+            if dossier_codex.is_dir():
+                environnement["CODEX_HOME"] = str(dossier_codex)
         # Arguments fixes, aucune donnee venant de la page (pas d'injection possible).
         self.proc = subprocess.Popen(
-            ["cmd", "/c", "codex", "app-server"],
+            ["cmd", "/d", "/c", "codex", "app-server"], env=environnement,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", bufsize=1,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        threading.Thread(target=self._lire, args=(self.proc,), daemon=True).start()
-        threading.Thread(target=self._lire_erreurs, args=(self.proc,), daemon=True).start()
+        lecteur_erreurs = threading.Thread(target=self._lire_erreurs, args=(self.proc,), daemon=True)
+        lecteur_erreurs.start()
+        threading.Thread(target=self._lire, args=(self.proc, lecteur_erreurs), daemon=True).start()
 
-    def _lire(self, proc):
+    def _lire(self, proc, lecteur_erreurs):
         for ligne in proc.stdout:
             try:
                 msg = json.loads(ligne)
             except ValueError:
                 continue
             self.loop.call_soon_threadsafe(self._recu, msg)
+        lecteur_erreurs.join(timeout=1)
         self.loop.call_soon_threadsafe(self._fin, proc)
 
     def _fin(self, proc):
@@ -155,11 +173,13 @@ class Moteur:
         self.attentes.clear()
         self.demandes.clear()
         self.tours.clear()
-        self.diffuser({"type": "moteur_arrete", "erreurs": self.erreurs[-5:]})
+        if not self.initialisation:
+            self.diffuser({"type": "moteur_arrete", "erreurs": self.erreurs[-5:]})
 
     def _lire_erreurs(self, proc):
         for ligne in proc.stderr:
-            self.erreurs = (self.erreurs + [ligne.rstrip()])[-50:]
+            if proc is self.proc and ligne.strip():
+                self.erreurs = (self.erreurs + [ligne.rstrip()])[-50:]
 
     def envoyer(self, msg: dict):
         # ponytail: ecriture bloquante sur stdin ; passer par une file + thread si le moteur sature.
@@ -170,9 +190,13 @@ class Moteur:
     async def appeler(self, methode: str, params=None, delai=60):
         fut = self.loop.create_future()
         self.suivant += 1
-        self.attentes[self.suivant] = fut
-        self.envoyer({"id": self.suivant, "method": methode, "params": params or {}})
-        return await asyncio.wait_for(fut, delai)
+        identifiant = self.suivant
+        self.attentes[identifiant] = fut
+        try:
+            self.envoyer({"id": identifiant, "method": methode, "params": params or {}})
+            return await asyncio.wait_for(fut, delai)
+        finally:
+            self.attentes.pop(identifiant, None)
 
     def relayer(self, client: Client, id_page, methode: str, params: dict):
         self.suivant += 1
@@ -237,16 +261,20 @@ def ouvrir_fenetre():
     url = f"http://{HOTE}:{PORT}"
     for exe in NAVIGATEURS:
         if Path(exe).is_file():
-            return subprocess.Popen([exe, f"--app={url}", f"--user-data-dir={PROFIL}", "--no-first-run",
-                                     "--no-default-browser-check", "--window-size=1500,950"])
-    webbrowser.open(url)
+            try:
+                return subprocess.Popen([exe, f"--app={url}", f"--user-data-dir={PROFIL}", "--no-first-run",
+                                         "--no-default-browser-check", "--window-size=1500,950"])
+            except OSError as erreur:
+                JOURNAL.warning("Ouverture de %s impossible : %s", Path(exe).name, erreur)
+    if not webbrowser.open(url):
+        JOURNAL.error("Ouverture du navigateur impossible. Adresse du chat : %s", url)
     return None
 
 
 async def demarrer_moteur():
     if not SANS_MOTEUR:
-        moteur.demarrer(asyncio.get_running_loop())
         try:
+            moteur.demarrer(asyncio.get_running_loop())
             rep = await moteur.appeler("initialize", {
                 "clientInfo": {"name": "chat_local_codex", "title": "Chat local Codex", "version": "0.1.0"},
                 "capabilities": {"experimentalApi": True}})  # requis pour l'outil « prochaine etape »
@@ -260,31 +288,52 @@ async def demarrer_moteur():
             raise
 
 
-@asynccontextmanager
-async def vie(app: FastAPI):
-    veille = None
+async def initialiser_moteur():
     try:
         await demarrer_moteur()
-        if "--sans-navigateur" not in sys.argv:
-            fenetre = ouvrir_fenetre()
-            if SERVEUR:
-                async def veiller():
-                    # Le lanceur du navigateur peut rendre la main avant la fermeture de la fenêtre.
-                    derniere = time.monotonic()
-                    vue = False
-                    while time.monotonic() - derniere < 15:
-                        await asyncio.sleep(1)
-                        vue = vue or bool(moteur.clients)
-                        if moteur.clients or _version["en_cours"] or (not vue and fenetre and fenetre.poll() is None):
-                            derniere = time.monotonic()
-                    SERVEUR.should_exit = True
+    except (OSError, RuntimeError) as erreur:
+        detail = moteur.erreurs[-1] if moteur.erreurs else (str(erreur) or "Le moteur n’a pas répondu à temps.")
+        if not moteur.erreurs:
+            moteur.erreurs.append(detail)
+        JOURNAL.error("Démarrage de Codex impossible : %s", detail)
+    finally:
+        moteur.initialisation = False
+        moteur.diffuser(moteur.etat_pont())
 
-                veille = asyncio.create_task(veiller())
+
+async def veiller_fenetre():
+    # Uvicorn n'accepte les connexions qu'après la fin du démarrage ASGI.
+    while SERVEUR is not None and not SERVEUR.started:
+        await asyncio.sleep(0.05)
+    fenetre = ouvrir_fenetre()
+    if SERVEUR is None:
+        return
+    derniere = time.monotonic()
+    vue = False
+    while time.monotonic() - derniere < (15 if vue else 60):
+        await asyncio.sleep(1)
+        vue = vue or bool(moteur.clients)
+        if (moteur.clients or moteur.initialisation or _version["en_cours"]
+                or (not vue and fenetre and fenetre.poll() is None)):
+            derniere = time.monotonic()
+    SERVEUR.should_exit = True
+
+
+@asynccontextmanager
+async def vie(app: FastAPI):
+    taches = []
+    try:
+        if not SANS_MOTEUR:
+            moteur.initialisation = True
+            taches.append(asyncio.create_task(initialiser_moteur()))
+        if "--sans-navigateur" not in sys.argv:
+            taches.append(asyncio.create_task(veiller_fenetre()))
         yield
     finally:
-        if veille:
-            veille.cancel()
-        moteur.arreter()
+        for tache in taches:
+            tache.cancel()
+        await asyncio.gather(*taches, return_exceptions=True)
+        await asyncio.to_thread(moteur.arreter)
 
 
 app = FastAPI(lifespan=vie, docs_url=None, redoc_url=None, openapi_url=None)
@@ -326,7 +375,8 @@ def page():
 
 @app.get("/api/etat", dependencies=[Depends(jeton_requis)])
 def etat():
-    return {"moteur": moteur.vivant(), "infos": moteur.infos, "coffre": COFFRE is not None and COFFRE.is_dir(),
+    return {"moteur": moteur.vivant() and not moteur.initialisation, "initialisation": moteur.initialisation,
+            "infos": moteur.infos, "coffre": COFFRE is not None and COFFRE.is_dir(),
             "graphify": bool(GRAPHIFY), "erreurs": moteur.erreurs[-5:]}
 
 
@@ -382,7 +432,7 @@ async def version():
 
 @app.post("/api/maj", dependencies=[Depends(jeton_requis)])
 async def mise_a_jour():
-    if _version["en_cours"] or moteur.tours or moteur.attentes or moteur.demandes:
+    if _version["en_cours"] or moteur.initialisation or moteur.tours or moteur.attentes or moteur.demandes:
         raise HTTPException(409, "Attends la fin de l’opération en cours.")
     _version["en_cours"] = True
     try:
@@ -411,8 +461,7 @@ async def mise_a_jour():
         raise HTTPException(502, "La mise à jour ou la relance de Codex a échoué.") from err
     finally:
         _version["en_cours"] = False
-        moteur.diffuser({"type": "pret", "vivant": moteur.vivant(), "infos": moteur.infos,
-                        "demandes": list(moteur.demandes.values())})
+        moteur.diffuser(moteur.etat_pont())
 
 
 @app.get("/api/dossier", dependencies=[Depends(jeton_requis)])
@@ -655,6 +704,8 @@ def motif_refus(methode, params) -> str | None:
         return "Outil non autorisé depuis le panneau Mémoire"
     if _version["en_cours"] or (SERVEUR and SERVEUR.should_exit):
         return "Codex est en cours de relance."
+    if moteur.initialisation:
+        return "Codex est en cours de démarrage."
     if not moteur.vivant():
         return "Le moteur Codex est arrêté. Relance le chat."
     return None
@@ -676,8 +727,7 @@ async def pont(ws: WebSocket):
         return
     client = Client(ws)
     moteur.clients.add(client)
-    client.poster({"type": "pret", "vivant": moteur.vivant(), "infos": moteur.infos,
-                   "demandes": list(moteur.demandes.values())})
+    client.poster(moteur.etat_pont())
     try:
         while True:
             msg = json.loads(await ws.receive_text())
@@ -721,9 +771,10 @@ def cle_instance(instance):
 async def instance_relancer(request: Request):
     if not secrets.compare_digest(request.headers.get("x-instance", ""), cle_instance(INSTANCE)):
         raise HTTPException(401, "Instance inconnue.")
-    remplacer = dates_sources() != DATES_LANCEMENT
+    moteur_arrete = not SANS_MOTEUR and not moteur.initialisation and not moteur.vivant()
+    remplacer = dates_sources() != DATES_LANCEMENT or moteur_arrete
     if remplacer:
-        if _version["en_cours"] or moteur.tours or moteur.demandes or moteur.attentes:
+        if _version["en_cours"] or moteur.initialisation or moteur.tours or moteur.demandes or moteur.attentes:
             raise HTTPException(409, "Attends la fin du travail en cours avant de relancer le chat.")
         if SERVEUR is None:
             raise HTTPException(409, "Redémarre le serveur depuis son lanceur.")
