@@ -29,6 +29,17 @@
   };
   const BACS = { "read-only": { type: "readOnly" }, "workspace-write": { type: "workspaceWrite" }, "danger-full-access": { type: "dangerFullAccess" } };
   // Outil offert a Codex pour remplir l'encadre de fin de tour.
+  // La liste des etapes affichee pendant le travail. Outil du chat, donc disponible quel
+  // que soit le modele (l'outil de plan interne de Codex n'est pas toujours propose).
+  const OUTIL_PLAN = {
+    type: "function", name: "liste_etapes",
+    description: "Affiche à l'utilisateur la liste des étapes du travail en cours. À appeler au début d'un travail de plus de deux actions, puis à chaque fois qu'une étape change d'état.",
+    inputSchema: { type: "object", additionalProperties: false, required: ["etapes"], properties: {
+      etapes: { type: "array", minItems: 1, maxItems: 12, description: "Toutes les étapes, dans l'ordre.", items: { type: "object", additionalProperties: false, required: ["texte", "etat"], properties: {
+        texte: { type: "string", description: "Phrase courte, en français, sept mots au plus." },
+        etat: { type: "string", enum: ["a_faire", "en_cours", "faite"] } } } } } },
+  };
+  const ETATS_PLAN = { a_faire: "pending", en_cours: "inProgress", faite: "completed" };
   const OUTIL_ETAPE = {
     type: "function", name: "prochaine_etape",
     description: "Affiche à l'utilisateur l'encadré de fin de tour : un récap court et, si une décision lui revient, une question avec des boutons de réponse.",
@@ -37,7 +48,7 @@
       question: { type: "string", description: "Une seule décision à prendre, si elle revient à l'utilisateur." },
       boutons: { type: "array", maxItems: 3, items: { type: "string" }, description: "Réponses possibles, un à trois mots chacune." } } },
   };
-  const CONSIGNE = "Tu travailles dans un chat local. Quand un tour a modifié des fichiers, lancé des commandes ou terminé un travail en plusieurs étapes, écris d'abord ta réponse complète, puis appelle une seule fois l'outil prochaine_etape (récap de deux ou trois phrases ; question et boutons seulement si une décision revient à l'utilisateur), puis termine sans rien ajouter. Pour une simple réponse ou une conversation, n'appelle pas cet outil.";
+  const CONSIGNE = "Tu travailles dans un chat local. Quand un tour a modifié des fichiers, lancé des commandes ou terminé un travail en plusieurs étapes, écris d'abord ta réponse complète, puis appelle une seule fois l'outil prochaine_etape (récap de deux ou trois phrases ; question et boutons seulement si une décision revient à l'utilisateur), puis termine sans rien ajouter. Pour une simple réponse ou une conversation, n'appelle pas cet outil. Pour tout travail de plus de deux actions, appelle d'abord l'outil liste_etapes avec toutes les étapes, puis rappelle-le à chaque changement : une seule étape en_cours à la fois, les étapes finies en faite. N'écris pas cette liste dans ton texte : l'outil l'affiche. Avant chaque groupe d'actions, écris une phrase courte qui dit ce que tu vas faire.";
 
   // ------------------------------------------------------------------ etat (magasin hors React)
   const gardeVide = () => ({ total: 0, bloques: 0, echecs: 0, details: VIDE });
@@ -150,6 +161,11 @@
         majSession(p.threadId, (s) => ({ ...s, prochaine: { recap: a.recap || "", question: a.question || "", boutons: Array.isArray(a.boutons) ? a.boutons.slice(0, 3) : [] } }));
         return repondreDemande(d.id, { success: true, contentItems: [{ type: "inputText", text: "Encadré affiché à l'utilisateur. Termine ton tour sans rien ajouter." }] });
       }
+      if (p.tool === "liste_etapes") {
+        const etapes = (Array.isArray((p.arguments || {}).etapes) ? p.arguments.etapes : []).slice(0, 12).map((x) => ({ step: String((x && x.texte) || ""), status: ETATS_PLAN[x && x.etat] || "pending" })).filter((x) => x.step);
+        majSession(p.threadId, (s) => ({ ...s, plan: { etapes, explication: "" } }));
+        return repondreDemande(d.id, { success: true, contentItems: [{ type: "inputText", text: "Liste affichée. Continue le travail." }] });
+      }
       return repondreDemande(d.id, { success: false, contentItems: [{ type: "inputText", text: "Outil inconnu de ce chat." }] });
     }
     maj((e) => (e.demandes.some((x) => x.id === d.id) ? e : { ...e, demandes: [...e.demandes, d] }));
@@ -160,9 +176,9 @@
   const NOTIFS = {
     "thread/started": (p) => maj((e) => ({ ...e, fils: [p.thread, ...e.fils.filter((f) => f.id !== p.thread.id)] })),
     "thread/name/updated": rafraichirFils,
-    "turn/started": (p) => majSession(p.threadId, (s) => ({ ...s, enCours: p.turn.id, erreur: null, prochaine: null, garde: gardeVide() })),
+    "turn/started": (p) => majSession(p.threadId, (s) => ({ ...s, enCours: p.turn.id, erreur: null, prochaine: null, plan: null, garde: gardeVide() })),
     // Chaque element retient son tour : c'est ce qui place les boutons sous la reponse.
-    "item/started": (p) => { oublierDeltas(p.threadId, p.item.id); majSession(p.threadId, (s) => poserElement(s, { ...p.item, tour: p.turnId || s.enCours })); },
+    "item/started": (p) => { oublierDeltas(p.threadId, p.item.id); majSession(p.threadId, (s) => poserElement(s, { ...p.item, tour: p.turnId || s.enCours, debut: Date.now() })); },
     "item/completed": (p) => { oublierDeltas(p.threadId, p.item.id); majSession(p.threadId, (s) => poserElement(s, { ...p.item, fini: true, tour: p.turnId || s.enCours })); },
     "account/login/completed": (p) => {
       maj((e) => ({ ...e, connexionCompte: null }));
@@ -310,7 +326,7 @@
         if (!dossier) throw new Error("Choisis d'abord le dossier de travail.");
         const v = await api("/api/dossier?chemin=" + encodeURIComponent(dossier));
         if (!v.existe) throw new Error("Ce dossier n'existe pas : " + dossier);
-        const rep = await appeler("thread/start", { cwd: dossier, model: r.modele, approvalPolicy: mode.approvalPolicy, approvalsReviewer: mode.approvalsReviewer, sandbox: mode.bac, dynamicTools: [OUTIL_ETAPE], developerInstructions: CONSIGNE });
+        const rep = await appeler("thread/start", { cwd: dossier, model: r.modele, approvalPolicy: mode.approvalPolicy, approvalsReviewer: mode.approvalsReviewer, sandbox: mode.bac, dynamicTools: [OUTIL_ETAPE, OUTIL_PLAN], developerInstructions: CONSIGNE });
         id = rep.thread.id;
         maj((e) => ({ ...e, actif: id, fils: [rep.thread, ...e.fils.filter((f) => f.id !== id)], sessions: { ...e.sessions, [id]: { ...sessionVide(), charge: true, dansMoteur: true } } }));
       } else await assurerDansMoteur(id);
@@ -518,10 +534,91 @@
         ${it.revisedPrompt ? html`<p className="text-[11.5px] text-mutedText italic">${it.revisedPrompt}</p>` : null}</div>`;
     }
     if (it.type === "imageView") return html`<div className="element max-w-[780px]"><${ImageLocale} chemin=${it.path} /></div>`;
-    if (it.type === "dynamicToolCall" && it.tool === "prochaine_etape") return null;
+    if (it.type === "dynamicToolCall") return null; // outils du chat (encadré de fin, liste des étapes) : affichés ailleurs
     if (it.type === "collabAgentToolCall" || it.type === "subAgentActivity") return html`<div className="element max-w-[780px]"><${Ligne} icone="group_work" titre="Sous-agent" detail=${it.tool || it.prompt || ""} /></div>`;
     return null;
   });
+
+  // ------------------------------------------------------------------ actions regroupees
+  // Les actions techniques de Codex (commandes, fichiers, outils, garde-fous, reflexion)
+  // ne s'empilent plus case par case : une suite d'actions tient en UNE ligne, qu'on
+  // deplie si on veut le detail. Pendant le travail, la ligne dit ce qui est en cours.
+  const ACTIONS_GROUPEES = new Set(["commandExecution", "fileChange", "mcpToolCall", "webSearch", "reasoning", "hookPrompt", "collabAgentToolCall", "subAgentActivity"]);
+  const sansAffichage = (it) => (it.type === "agentMessage" && !it.text) || it.type === "dynamicToolCall" || (it.type === "reasoning" && !(it.resume || (it.summary || []).length));
+  const pluriel = (n, un, plusieurs) => (n > 1 ? n + " " + plusieurs : "1 " + un);
+  function resumeActions(items) {
+    const c = { commandes: 0, echecs: 0, crees: 0, modifies: 0, supprimes: 0, recherches: 0, gardes: 0, agents: 0 }, outils = new Set();
+    for (const it of items) {
+      if (it.type === "commandExecution") { c.commandes++; if (it.status === "failed" || it.status === "declined") c.echecs++; }
+      else if (it.type === "fileChange") for (const ch of it.changes || []) { const g = (ch.kind && ch.kind.type) || ch.kind; if (g === "add") c.crees++; else if (g === "delete") c.supprimes++; else c.modifies++; }
+      else if (it.type === "mcpToolCall") { outils.add(it.server === "mempalace" ? "MemPalace" : it.server); if (it.status === "failed") c.echecs++; }
+      else if (it.type === "webSearch") c.recherches++;
+      else if (it.type === "hookPrompt") c.gardes++;
+      else if (it.type === "collabAgentToolCall" || it.type === "subAgentActivity") c.agents++;
+    }
+    const morceaux = [];
+    if (c.commandes) morceaux.push(pluriel(c.commandes, "commande exécutée", "commandes exécutées"));
+    if (c.crees) morceaux.push(pluriel(c.crees, "fichier créé", "fichiers créés"));
+    if (c.modifies) morceaux.push(pluriel(c.modifies, "fichier modifié", "fichiers modifiés"));
+    if (c.supprimes) morceaux.push(pluriel(c.supprimes, "fichier supprimé", "fichiers supprimés"));
+    if (outils.size) morceaux.push([...outils].join(", ") + (outils.size > 1 ? " utilisés" : " utilisé"));
+    if (c.recherches) morceaux.push(pluriel(c.recherches, "recherche web", "recherches web"));
+    if (c.agents) morceaux.push(pluriel(c.agents, "sous-agent", "sous-agents"));
+    return { texte: morceaux.join(", ") || (c.gardes ? "" : "Réflexion"), echecs: c.echecs, gardes: c.gardes };
+  }
+  // Ce que fait Codex, dit en clair. Le moteur indique pour chaque commande s'il s'agit
+  // d'une lecture, d'un listage ou d'une recherche ; le reste est montre tel quel, abrege.
+  const nomDe = (chemin) => String(chemin || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "le dossier courant";
+  const abrege = (texte, n) => { const t = String(texte || "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
+  function decrire(it) {
+    if (!it) return "Codex travaille";
+    if (it.type === "commandExecution") {
+      const a = (it.commandActions || [])[0] || {};
+      if (a.type === "read") return "Lire " + (a.name || nomDe(a.path));
+      if (a.type === "listFiles") return "Lister " + nomDe(a.path);
+      if (a.type === "search") return "Chercher " + (a.query ? "« " + abrege(a.query, 40) + " »" : "") + (a.path ? " dans " + nomDe(a.path) : "");
+      // Le moteur ne classe pas toujours la commande : quelques formes courantes sont reconnues ici.
+      const commande = String(a.command || it.command || "").trim(), dernierMot = nomDe((commande.match(/['"]([^'"]+)['"]\s*$/) || commande.match(/(\S+)\s*$/) || [])[1]);
+      if (/^(get-content|gc|cat|type)\s/i.test(commande) && !/[|;]/.test(commande)) return "Lire " + dernierMot;
+      if (/^(get-childitem|gci|ls|dir)(\s|$)/i.test(commande) && !/[;]/.test(commande)) return "Lister le dossier";
+      if (/^(rg|grep|select-string|sls)\s/i.test(commande) && !/[;]/.test(commande)) return "Chercher dans les fichiers";
+      if (/^start-sleep\b/i.test(commande)) return "Attendre";
+      return "Exécuter : " + abrege(commande, 70);
+    }
+    if (it.type === "fileChange") {
+      const c = (it.changes || [])[0] || {}, g = (c.kind && c.kind.type) || c.kind;
+      return (g === "add" ? "Créer " : g === "delete" ? "Supprimer " : "Modifier ") + nomDe(c.path) + ((it.changes || []).length > 1 ? " et " + ((it.changes || []).length - 1) + " autre(s)" : "");
+    }
+    if (it.type === "mcpToolCall") {
+      const q = it.arguments && typeof it.arguments.query === "string" ? " : « " + abrege(it.arguments.query, 40) + " »" : "";
+      if (it.server === "mempalace") return (/search|query|status|list|get/.test(it.tool || "") ? "Chercher dans la mémoire MemPalace" : "Enregistrer dans la mémoire MemPalace") + q;
+      return "Utiliser " + it.server + " · " + it.tool;
+    }
+    if (it.type === "webSearch") return "Chercher sur le web" + (it.query ? " : « " + abrege(it.query, 50) + " »" : "");
+    if (it.type === "reasoning") return "Réfléchir";
+    if (it.type === "hookPrompt") return "Tenir compte d'un garde-fou";
+    return "Codex travaille";
+  }
+  function Chrono({ depuis }) {
+    const [, tic] = useState(0);
+    useEffect(() => { const t = setInterval(() => tic((n) => n + 1), 1000); return () => clearInterval(t); }, []);
+    return depuis ? html`<span className="font-mono text-[11.5px]">${Math.max(0, Math.round((Date.now() - depuis) / 1000))} s</span>` : null;
+  }
+  function Groupe({ items, vivant }) {
+    const [ouvert, setOuvert] = useState(false);
+    const r = resumeActions(items), dernier = items[items.length - 1];
+    return html`<div className="element max-w-[780px]">
+      <button type="button" onClick=${() => setOuvert(!ouvert)} title=${ouvert ? "Replier le détail" : "Voir le détail des actions"} className="flex items-center gap-2 text-[12.5px] text-mutedText hover:text-mainText transition-colors text-left">
+        ${vivant ? html`<span className="flex items-center gap-[3px] flex-shrink-0" aria-hidden="true">${[0, 1, 2].map((i) => html`<span key=${i} className="w-[5px] h-[5px] rounded-full bg-amberWarn animate-pulse" style=${{ animationDelay: i * 0.25 + "s" }}></span>`)}</span>` : null}
+        <span className=${vivant ? "text-gray-700" : ""}>${vivant ? decrire(dernier) : r.texte}</span>
+        ${vivant ? html`<${Chrono} depuis=${dernier && dernier.debut} />` : null}
+        ${r.echecs ? html`<span className="text-rose-600">· ${pluriel(r.echecs, "échec", "échecs")}</span>` : null}
+        ${r.gardes ? html`<span className="text-amberWarn">${vivant || r.texte || r.echecs ? "· " : ""}${pluriel(r.gardes, "garde-fou", "garde-fous")}</span>` : null}
+        <${Icone} n=${ouvert ? "expand_more" : "chevron_right"} c="text-[16px] flex-shrink-0" />
+      </button>
+      ${ouvert ? html`<div className="mt-2 pl-3 border-l-2 border-borderSubtle space-y-2">${items.map((it) => html`<${Element} key=${it.id} it=${it} />`)}</div>` : null}
+    </div>`;
+  }
 
   // ------------------------------------------------------------------ demandes du moteur (autorisations, questions)
   const LIBELLES = { accept: "Autoriser", acceptForSession: "Autoriser pour la session", decline: "Refuser", cancel: "Refuser et arrêter" };
@@ -613,6 +710,7 @@
           <${Icone} n="folder" c="text-amberWarn text-[17px] flex-shrink-0" />
           <span className="text-[12px] font-mono text-gray-800 truncate">${nomDossier((filActif && filActif.cwd) || dossier) || "Aucun dossier"}</span>
         </div>
+        <${MenuCompte} />
       </div>
     </aside>`;
   }
@@ -628,6 +726,42 @@
       return () => { document.removeEventListener("mousedown", dehors); document.removeEventListener("keydown", echap); };
     }, [ouvert, fermer]);
     return ouvert ? html`<div ref=${ref} className=${"absolute bottom-full mb-2 left-0 bg-surface rounded-custom border border-borderSubtle shadow-xl p-1.5 z-50 text-[12px] space-y-0.5 apparait " + (largeur || "w-[310px]")}>${children}</div>` : null;
+  }
+  // Bouton de compte, en bas a gauche : les pages du compte s'ouvrent chez ChatGPT ou
+  // OpenAI dans le navigateur ; les raccourcis et la deconnexion restent dans le chat.
+  const LIENS_COMPTE = [
+    ["data_usage", "Utilisation", "https://chatgpt.com/codex/settings/usage"],
+    ["settings", "Paramètres", "https://chatgpt.com/#settings"],
+    ["checklist", "Voir tous les forfaits", "https://chatgpt.com/pricing"],
+    ["key", "Obtenir des clés API", "https://platform.openai.com/api-keys"],
+    ["help", "Obtenir de l'aide", "https://help.openai.com/"],
+    ["article", "Nouveautés de Codex", "https://developers.openai.com/codex/changelog"],
+  ];
+  const RACCOURCIS = [["Entrée", "Envoyer le message"], ["Maj + Entrée", "Aller à la ligne"], ["Échap", "Fermer un menu"], ["Ctrl + R", "Recharger le chat"], ["Windows + H", "Dictée de Windows"]];
+  function MenuCompte() {
+    const compte = utiliser((e) => e.compte);
+    const [ouvert, setOuvert] = useState(false), [raccourcis, setRaccourcis] = useState(false);
+    const fermer = () => { setOuvert(false); setRaccourcis(false); };
+    const formule = compte && compte.planType && compte.planType !== "unknown" ? compte.planType : "";
+    const nom = !compte ? "Non connecté" : compte.type === "chatgpt" ? "ChatGPT" : compte.type === "apiKey" ? "Clé API" : compte.type;
+    const ligne = (icone, texte, action, externe, rouge) => html`<button key=${texte} type="button" onClick=${action} className=${"w-full text-left px-2.5 py-1.5 rounded-custom flex items-center gap-2.5 hover:bg-app " + (rouge ? "text-rose-600" : "text-mainText")}><${Icone} n=${icone} c="text-[16px] text-mutedText flex-shrink-0" /><span className="flex-1 truncate">${texte}</span>${externe ? html`<${Icone} n="open_in_new" c="text-[13px] text-mutedText" />` : null}</button>`;
+    return html`<div className="relative mt-2">
+      <${Menu} ouvert=${ouvert} fermer=${fermer} largeur="w-[250px]">
+        ${compte && compte.email ? html`<div className="px-2.5 py-1.5 text-[11px] font-mono text-mutedText truncate border-b border-borderSubtle/60 mb-1" title=${compte.email}>${compte.email}</div>` : null}
+        ${raccourcis ? html`<div className="px-2.5 py-1 space-y-1.5">${RACCOURCIS.map(([touche, effet]) => html`<div key=${touche} className="flex items-center justify-between gap-3"><span className="text-gray-700">${effet}</span><span className="font-mono text-[11px] text-mutedText bg-app border border-borderSubtle rounded px-1.5 py-0.5 flex-shrink-0">${touche}</span></div>`)}
+            <button type="button" onClick=${() => setRaccourcis(false)} className="text-[11.5px] text-mutedText hover:text-mainText pt-1">Retour</button></div>`
+          : html`${LIENS_COMPTE.slice(0, 2).map(([icone, texte, adresse]) => ligne(icone, texte, () => { window.open(adresse, "_blank", "noopener"); fermer(); }, true))}
+            ${ligne("keyboard", "Raccourcis clavier", () => setRaccourcis(true))}
+            <div className="border-t border-borderSubtle/60 my-1"></div>
+            ${LIENS_COMPTE.slice(2).map(([icone, texte, adresse]) => ligne(icone, texte, () => { window.open(adresse, "_blank", "noopener"); fermer(); }, true))}
+            ${compte ? html`<div className="border-t border-borderSubtle/60 my-1"></div>${ligne("logout", "Se déconnecter", () => { fermer(); seDeconnecter(); }, false, true)}` : null}`}
+      <//>
+      <button type="button" onClick=${() => (ouvert ? fermer() : setOuvert(true))} className=${"w-full flex items-center gap-2.5 px-2 py-1.5 rounded-custom text-left transition-colors " + (ouvert ? "bg-app" : "hover:bg-app")}>
+        <span className=${"w-6 h-6 rounded-full flex items-center justify-center text-white text-[11px] font-semibold flex-shrink-0 " + (compte ? "bg-emerald-600" : "bg-gray-400")}>${compte && compte.email ? compte.email[0].toUpperCase() : "?"}</span>
+        <span className="min-w-0 flex-1 text-[12.5px] truncate">${nom}${formule ? html`<span className="text-mutedText"> · ${formule}</span>` : null}</span>
+        <${Icone} n=${ouvert ? "expand_less" : "expand_more"} c="text-[16px] text-mutedText flex-shrink-0" />
+      </button>
+    </div>`;
   }
   function ChoixMode() {
     const mode = utiliser((e) => e.reglages.mode); const [ouvert, setOuvert] = useState(false);
@@ -925,6 +1059,19 @@
       for (const it of items) if (it.type === "agentMessage" && it.text && it.tour) derniere.set(it.tour, it.id);
       return new Set([...derniere].filter(([tour]) => tour !== tourEnCours).map(([, id]) => id));
     }, [items, tourEnCours]);
+    // Une suite d'actions techniques devient un seul groupe repliable. Le dernier groupe
+    // du tour en cours est « vivant » : il s'affiche sous la liste des etapes.
+    const [segments, vivante] = useMemo(() => {
+      const liste = []; let groupe = null;
+      for (const it of items) {
+        if (sansAffichage(it)) continue;
+        if (ACTIONS_GROUPEES.has(it.type)) { if (!groupe) { groupe = { id: it.id, groupe: [] }; liste.push(groupe); } groupe.groupe.push(it); }
+        else { groupe = null; liste.push({ it }); }
+      }
+      const fin = liste[liste.length - 1];
+      const enVie = tourEnCours && fin && fin.groupe && fin.groupe[fin.groupe.length - 1].tour === tourEnCours ? liste.pop() : null;
+      return [liste, enVie];
+    }, [items, tourEnCours]);
     const dernierTexte = items.length ? (items[items.length - 1].text || items[items.length - 1].aggregatedOutput || "").length : 0;
     useEffect(() => { const b = boite.current; if (b && colle.current) b.scrollTop = b.scrollHeight; }, [items.length, dernierTexte, miennes.length, s && s.prochaine, s && s.plan]);
     useEffect(() => { colle.current = true; setEnBas(true); }, [fil]);
@@ -933,11 +1080,12 @@
       <div className="space-y-4 mx-auto max-w-[860px] pb-24">
         ${s && s.curseur ? html`<div className="flex justify-center"><button type="button" onClick=${() => chargerPlusAncien(fil)} className="text-[12px] text-cobalt hover:underline">Afficher les échanges plus anciens</button></div>` : null}
         ${s && !s.charge ? html`<p className="text-[12.5px] text-mutedText font-mono">Chargement de la session…</p>` : null}
-        ${items.flatMap((it) => (fins.has(it.id)
-          ? [html`<${Element} key=${it.id} it=${it} />`, html`<${Actions} key=${it.id + "-actions"} fil=${fil} it=${it} />`]
-          : [html`<${Element} key=${it.id} it=${it} />`]))}
+        ${segments.flatMap((seg) => (seg.groupe ? [html`<${Groupe} key=${"groupe-" + seg.id} items=${seg.groupe} />`]
+          : fins.has(seg.it.id) ? [html`<${Element} key=${seg.it.id} it=${seg.it} />`, html`<${Actions} key=${seg.it.id + "-actions"} fil=${fil} it=${seg.it} />`]
+          : [html`<${Element} key=${seg.it.id} it=${seg.it} />`]))}
         ${s && s.enCours ? html`<${Taches} plan=${s.plan} />` : null}
-        ${s && s.enCours && !miennes.length ? html`<div className="flex items-center gap-2 text-[12px] text-mutedText font-mono"><span className="w-3 h-3 rounded-full border-2 border-cobalt border-t-transparent animate-spin"></span>Codex travaille…</div>` : null}
+        ${vivante ? html`<${Groupe} key=${"groupe-" + vivante.id} items=${vivante.groupe} vivant=${true} />`
+          : s && s.enCours && !miennes.length ? html`<div className="flex items-center gap-2 text-[12.5px] text-mutedText"><span className="w-3 h-3 rounded-full border-2 border-cobalt border-t-transparent animate-spin"></span>Codex travaille…</div>` : null}
         ${miennes.map((d) => html`<${Demande} key=${d.id} d=${d} />`)}
         ${s && s.erreur ? html`<div className="max-w-[780px] flex items-start gap-2 border border-rose-200 bg-rose-50 text-rose-700 rounded-custom px-3 py-2.5 text-[12.5px]"><${Icone} n="error" c="text-[16px] mt-0.5" /><span className="whitespace-pre-wrap">${s.erreur}</span></div>` : null}
         ${s && s.prochaine && !s.enCours ? html`<${Etape} fil=${fil} p=${s.prochaine} />` : null}
