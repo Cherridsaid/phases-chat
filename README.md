@@ -18,15 +18,19 @@ Client Windows indépendant pour le moteur local de Codex. Donne une consigne da
 
 ## Installer et démarrer
 
-Dans PowerShell, depuis le dossier de l'application :
+1. Télécharge le dépôt (bouton **Code**, puis **Download ZIP**) et décompresse-le. Le ZIP contient un dossier qui porte le même nom que lui : c'est ce dossier intérieur, celui où se trouve `Lancer-Chat-Codex.bat`, qu'il faut garder.
+2. Double-clique sur `Lancer-Chat-Codex.bat` **dans ce dossier**. Au premier lancement, il crée l'environnement Python (`.venv`), installe les dépendances, puis ouvre l'application dans sa fenêtre.
+3. Pour un raccourci sur le Bureau, crée un raccourci vers ce fichier. Ne déplace pas le `.bat` lui-même : il a besoin des fichiers qui l'entourent.
+
+Si le lanceur s'arrête sur un message, il indique ce qui manque : Python, Codex ou l'accès à PyPI. Si l'application s'ouvre mais que le moteur ne démarre pas, la cause s'affiche dans la fenêtre et dans `chat-codex.log`, dans le dossier de l'application.
+
+**Réseau.** Les dépendances sont téléchargées depuis PyPI. Si la résolution DNS de Windows échoue pour `pypi.org` ou `files.pythonhosted.org`, l'installateur demande leurs adresses au résolveur public de Cloudflare (`1.1.1.1`, en HTTPS), pour ces deux noms seulement ; le certificat de PyPI reste vérifié. Sur un réseau où ce contact n'est pas souhaité, installe les dépendances à la main, depuis le dossier de l'application :
 
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe serveur.py
 ```
-
-Une fois les dépendances installées, `Lancer-Chat-Codex.bat` ouvre aussi l'application dans une fenêtre dédiée.
 
 Le serveur écoute sur `127.0.0.1`, sur le port `8420` par défaut. Pour ouvrir une deuxième copie de l'application, choisis un autre port avec `CHAT_CODEX_PORT`. Choisis ensuite ton dossier de travail dans l'interface et ouvre une session.
 
@@ -68,7 +72,7 @@ L'interface et les consignes intégrées sont en français. La dictée est facul
 
 Configure si besoin `CHAT_CODEX_DICTEE_MODELE`, `CHAT_CODEX_DICTEE_LANGUE` et `CHAT_CODEX_DICTEE_VOCABULAIRE` dans le fichier local. La langue est détectée automatiquement quand le réglage est vide. Choisis par exemple `fr` pour forcer le français. Avec un vocabulaire vide, la dictée utilise le modèle sans liste personnalisée.
 
-Les polices de la version actuelle sont demandées à Google Fonts par le navigateur. L'affichage peut inclure des images web citées dans les réponses. Le moteur communique avec le service du modèle choisi.
+Les polices sont demandées à Google Fonts par le navigateur, une fois l'interface affichée : sans accès à Google, l'application fonctionne avec les polices du système. L'affichage peut inclure des images web citées dans les réponses. Le moteur communique avec le service du modèle choisi.
 
 ## Permissions
 
