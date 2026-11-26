@@ -12,8 +12,12 @@ if not exist ".venv\Scripts\pythonw.exe" (
   if errorlevel 1 goto erreur
 )
 
-".venv\Scripts\python.exe" -c "import fastapi, uvicorn, websockets" 2>nul
-if errorlevel 1 goto installation
+".venv\Scripts\python.exe" -c "import fastapi, uvicorn, websockets" >nul 2>&1
+if errorlevel 1 (
+  echo Installation des dependances de Chat pour Codex...
+  ".venv\Scripts\python.exe" -B installer_dependances.py
+  if errorlevel 1 goto erreur_dependances
+)
 
 if exist "%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe" (
   set "PATH=%PATH%;%LOCALAPPDATA%\Programs\OpenAI\Codex\bin"
@@ -28,10 +32,8 @@ if errorlevel 1 (
 start "" ".venv\Scripts\pythonw.exe" serveur.py
 exit /b %errorlevel%
 
-:installation
-echo Prepare Python 3.12 et les dependances depuis le dossier de l'application :
-echo   py -3.12 -m venv .venv
-echo   .venv\Scripts\python.exe -m pip install -r requirements.txt
+:erreur_dependances
+echo Installation des dependances incomplete. Verifie que ce PC peut joindre https://pypi.org/.
 pause
 exit /b 1
 
