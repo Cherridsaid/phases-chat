@@ -262,6 +262,70 @@ class Moteur:
 moteur = Moteur()
 
 
+TITRE_FENETRE = "Chat pour Codex"  # le titre de la page, tel que Windows le lit sur la fenetre
+
+
+def marquer_fenetre(attente=30):
+    """Barre des taches de Windows : la fenetre appartient au navigateur, donc Windows la
+    range a part du raccourci du chat. On lui donne l'identite du chat et la commande qui le
+    relance : une fois epinglee, c'est une seule icone, qui redemarre le chat au clic.
+    Sans effet ailleurs que sous Windows, et jamais bloquant pour le chat."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    class Guid(ctypes.Structure):
+        _fields_ = [("a", ctypes.c_ulong), ("b", ctypes.c_ushort), ("c", ctypes.c_ushort), ("d", ctypes.c_ubyte * 8)]
+
+    class Cle(ctypes.Structure):
+        _fields_ = [("fmtid", Guid), ("pid", ctypes.c_ulong)]
+
+    class Valeur(ctypes.Structure):  # PROPVARIANT reduit au cas « texte » (VT_LPWSTR = 31)
+        _fields_ = [("vt", ctypes.c_ushort), ("r", ctypes.c_ushort * 3), ("texte", ctypes.c_wchar_p), ("reste", ctypes.c_void_p)]
+
+    def guid(texte):
+        g = Guid()
+        ctypes.windll.ole32.CLSIDFromString(ctypes.c_wchar_p(texte), ctypes.byref(g))
+        return g
+
+    user, shell, trouvees = ctypes.windll.user32, ctypes.windll.shell32, []
+    shell.SHGetPropertyStoreForWindow.argtypes = [wintypes.HWND, ctypes.POINTER(Guid), ctypes.POINTER(ctypes.c_void_p)]
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def voir(h, _):
+        titre, classe = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(64)
+        user.GetWindowTextW(h, titre, 256)
+        user.GetClassNameW(h, classe, 64)
+        if titre.value == TITRE_FENETRE and classe.value.startswith("Chrome_WidgetWin") and user.IsWindowVisible(h):
+            trouvees.append(h)
+        return True
+
+    python = Path(sys.executable)
+    sans_console = python.with_name("pythonw.exe")
+    relance = f'"{sans_console if sans_console.is_file() else python}" "{RACINE / "serveur.py"}"'
+    # Relance, icone, nom, puis identite en dernier (c'est elle qui regroupe).
+    icone = next((f for f in (RACINE / "codex.ico", RACINE / "static" / "favicon.ico") if f.is_file()), None)
+    valeurs = [(2, relance)] + ([(3, f"{icone},0")] if icone else []) + [(4, TITRE_FENETRE), (5, "ChatPourCodex.Local")]
+    try:
+        fin = time.monotonic() + attente
+        while not trouvees and time.monotonic() < fin:
+            user.EnumWindows(voir, 0)
+            if not trouvees:
+                time.sleep(0.5)
+        for h in trouvees:
+            magasin = ctypes.c_void_p()
+            if shell.SHGetPropertyStoreForWindow(h, ctypes.byref(guid("{886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99}")), ctypes.byref(magasin)):
+                continue
+            table = ctypes.cast(ctypes.cast(magasin, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+            poser = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(Cle), ctypes.POINTER(Valeur))(table[6])
+            for pid, texte in valeurs:
+                poser(magasin, ctypes.byref(Cle(guid("{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}"), pid)), ctypes.byref(Valeur(31, (0, 0, 0), texte, None)))
+            ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[2])(magasin)  # Release
+    except Exception:  # confort d'affichage : un echec ici ne doit jamais gener le chat
+        pass
+
+
 def ouvrir_fenetre():
     """Ouvre le chat dans sa propre fenetre. Renvoie le processus, ou None (repli : navigateur par defaut)."""
     url = f"http://{HOTE}:{PORT}"
@@ -312,6 +376,7 @@ async def veiller_fenetre():
     while SERVEUR is not None and not SERVEUR.started:
         await asyncio.sleep(0.05)
     fenetre = ouvrir_fenetre()
+    threading.Thread(target=marquer_fenetre, daemon=True).start()
     if SERVEUR is None:
         return
     derniere = time.monotonic()
@@ -824,6 +889,8 @@ def lancer():
             if not remplacer:
                 if "--sans-navigateur" not in sys.argv:
                     ouvrir_fenetre()
+                    time.sleep(2)  # la nouvelle fenetre doit exister avant d'etre marquee
+                    marquer_fenetre(15)
                 return
             for _ in range(100):
                 time.sleep(0.1)

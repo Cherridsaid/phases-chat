@@ -21,6 +21,9 @@ Client Windows indépendant pour le moteur local de Codex. Donne une consigne da
 1. Télécharge le dépôt (bouton **Code**, puis **Download ZIP**) et décompresse-le. Le ZIP contient un dossier qui porte le même nom que lui : c'est ce dossier intérieur, celui où se trouve `Lancer-Chat-Codex.bat`, qu'il faut garder.
 2. Double-clique sur `Lancer-Chat-Codex.bat` **dans ce dossier**. Au premier lancement, il crée l'environnement Python (`.venv`), installe les dépendances, puis ouvre l'application dans sa fenêtre.
 3. Pour un raccourci sur le Bureau, crée un raccourci vers ce fichier. Ne déplace pas le `.bat` lui-même : il a besoin des fichiers qui l'entourent.
+4. Pour le garder dans la barre des tâches : pendant qu'il est ouvert, clic droit sur son icône, puis « Épingler à la barre des tâches ». Un clic sur cette icône relance ensuite le chat.
+
+Fermer la fenêtre pendant que Codex travaille ne coupe pas le travail : il se termine en arrière-plan, puis le chat s'arrête. Au lancement suivant, le chat rouvre la dernière session affichée.
 
 Si le lanceur s'arrête sur un message, il indique ce qui manque : Python, Codex ou l'accès à PyPI. Si l'application s'ouvre mais que le moteur ne démarre pas, la cause s'affiche dans la fenêtre et dans `chat-codex.log`, dans le dossier de l'application.
 
