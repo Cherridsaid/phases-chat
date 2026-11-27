@@ -220,6 +220,12 @@ class Moteur:
     def _recu(self, msg: dict):
         methode = msg.get("method")
         if methode and "id" in msg:  # le moteur demande quelque chose
+            if methode == "item/tool/call" and not self.clients:
+                # Fenetre fermee : les outils du chat ne servent qu'a l'affichage, on repond
+                # a sa place pour que le tour finisse. Une autorisation, elle, attend le retour.
+                self.envoyer({"id": msg["id"], "result": {"success": True, "contentItems": [
+                    {"type": "inputText", "text": "Fenêtre du chat fermée. Continue le travail."}]}})
+                return
             demande = {"type": "demande", "id": msg["id"], "method": methode, "params": msg.get("params")}
             self.demandes[msg["id"]] = demande
             self.diffuser(demande)
@@ -313,7 +319,10 @@ async def veiller_fenetre():
     while time.monotonic() - derniere < (15 if vue else 60):
         await asyncio.sleep(1)
         vue = vue or bool(moteur.clients)
+        # Fenetre fermee pendant que Codex travaille : le chat reste allume jusqu'a la fin du tour.
+        # ponytail: un tour qui attend une autorisation garde le chat allume jusqu'au retour.
         if (moteur.clients or moteur.initialisation or _version["en_cours"]
+                or (moteur.tours and moteur.vivant())
                 or (not vue and fenetre and fenetre.poll() is None)):
             derniere = time.monotonic()
     SERVEUR.should_exit = True

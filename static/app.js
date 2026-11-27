@@ -286,8 +286,9 @@
         const verifs = await Promise.all(connus.map(existe));
         regler({ dossier: connus[verifs.indexOf(true)] || "" });
       }
-      const retenue = /^#fil=([\w-]+)$/.exec(location.hash);
-      if (retenue && !etat.actif) ouvrirFil(retenue[1]);
+      // Comme a la fermeture : la session du lien, sinon la derniere ouverte si elle existe encore.
+      const retenue = /^#fil=([\w-]+)$/.exec(location.hash), dernier = etat.reglages.dernierFil;
+      if (!etat.actif) { if (retenue) ouvrirFil(retenue[1]); else if (dernier && etat.fils.some((f) => f.id === dernier)) ouvrirFil(dernier); }
     } catch (err) { signaler(err); }
   }
   // Dossiers deja utilises, du plus recent au plus ancien. Les dossiers temporaires
@@ -297,6 +298,7 @@
   async function ouvrirFil(id) {
     maj((e) => ({ ...e, actif: id }));
     history.replaceState(null, "", id ? "#fil=" + id : "#"); // la session ouverte survit a un rechargement
+    regler({ dernierFil: id || null }); // ... et a la fermeture de la fenetre
     if (!id || (etat.sessions[id] && etat.sessions[id].charge)) return;
     try {
       const r = await appeler("thread/turns/list", { threadId: id, limit: 20, itemsView: "full", sortDirection: "desc" });
@@ -327,7 +329,7 @@
         const v = await api("/api/dossier?chemin=" + encodeURIComponent(dossier));
         if (!v.existe) throw new Error("Ce dossier n'existe pas : " + dossier);
         const rep = await appeler("thread/start", { cwd: dossier, model: r.modele, approvalPolicy: mode.approvalPolicy, approvalsReviewer: mode.approvalsReviewer, sandbox: mode.bac, dynamicTools: [OUTIL_ETAPE, OUTIL_PLAN], developerInstructions: CONSIGNE });
-        id = rep.thread.id;
+        id = rep.thread.id; regler({ dernierFil: id });
         maj((e) => ({ ...e, actif: id, fils: [rep.thread, ...e.fils.filter((f) => f.id !== id)], sessions: { ...e.sessions, [id]: { ...sessionVide(), charge: true, dansMoteur: true } } }));
       } else await assurerDansMoteur(id);
       const s = etat.sessions[id];
