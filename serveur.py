@@ -77,6 +77,20 @@ MAX_FICHIER = 25 * 1024 * 1024
 PROFIL = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / "ChatCodex" / "fenetre"
 
 
+def moteur_prive() -> Path | None:
+    """La copie du moteur Codex livree avec le chat (dossier « codex » a cote du dossier du
+    chat). Elle est lancee par son chemin complet, jamais par son nom : le chat maitrise la
+    version qu'il lance et ne touche pas a un Codex que la personne aurait deja."""
+    voulu = os.environ.get("CHAT_CODEX_MOTEUR")
+    for chemin in ((Path(voulu),) if voulu else ()) + (RACINE.parent / "codex" / "bin" / "codex-app-server.exe",):
+        if chemin.is_file():
+            return chemin.resolve()
+    return None
+
+
+MOTEUR_PRIVE = moteur_prive()
+
+
 # Journal des pannes : chaque panne et chaque reparation, avec la date. Lu par « Diagnostic ».
 FICHIER_PANNES = PROFIL.parent / "pannes.jsonl"
 PORT_PREVU = PORT  # le port habituel ; PORT peut devenir un port de secours au lancement
@@ -192,8 +206,9 @@ class Moteur:
             if dossier_codex.is_dir():
                 environnement["CODEX_HOME"] = str(dossier_codex)
         # Arguments fixes, aucune donnee venant de la page (pas d'injection possible).
+        commande = [str(MOTEUR_PRIVE)] if MOTEUR_PRIVE else ["cmd", "/d", "/c", "codex", "app-server"]
         self.proc = subprocess.Popen(
-            ["cmd", "/d", "/c", "codex", "app-server"], env=environnement,
+            commande, env=environnement,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", bufsize=1,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -558,6 +573,13 @@ def lire_version(forcer: bool = False) -> dict:
     if not forcer and _version["info"] and time.monotonic() - _version["quand"] < 3600:
         return _version["info"]
     info = {"installee": None, "derniere": None, "age_heures": None, "delai_heures": delai_maj_heures(), "attente_heures": 0}
+    if MOTEUR_PRIVE:  # version lue dans la fiche du paquet livre ; pas de mise a jour par ce chemin
+        try:
+            info["installee"] = json.loads((MOTEUR_PRIVE.parent.parent / "codex-package.json").read_text(encoding="utf-8"))["version"]
+        except (OSError, ValueError, KeyError):
+            pass
+        _version.update(quand=time.monotonic(), info=info)
+        return info
     try:
         version = re.search(r"\b\d+\.\d+\.\d+\b", _commande("codex", "--version", attente=20))
         info["installee"] = version.group() if version else None
@@ -666,6 +688,8 @@ def rafraichir_path():
 
 
 def codex_present() -> bool:
+    if MOTEUR_PRIVE:
+        return True
     if os.environ.get("CHAT_CODEX_SANS_CODEX") == "1":  # essais : fait comme si Codex CLI manquait
         return False
     if shutil.which("codex") is None:
@@ -700,6 +724,8 @@ def maj_auto_voulue() -> bool:
 def maj_auto():
     """Avant de demarrer le moteur (un programme qui tourne ne se remplace pas), au plus une
     fois par jour : Codex CLI est mis a jour tout seul. Un echec ne bloque jamais le chat."""
+    if MOTEUR_PRIVE:  # la copie livree ne passe jamais par npm ni winget
+        return
     try:
         if not maj_auto_voulue() or time.time() - FICHIER_VERIF_MAJ.stat().st_mtime < 86400:
             return
