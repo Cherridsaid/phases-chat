@@ -856,6 +856,30 @@ async def instance_relancer(request: Request):
     return {"pid": os.getpid(), "remplacer": remplacer}
 
 
+def port_sans_reponse() -> bool:
+    """Le port est refuse et personne n'y repond : il n'est pas pris par le chat, c'est
+    Windows qui l'a reserve (Docker, WSL, Hyper-V le font au demarrage du PC)."""
+    with socket.socket() as s:
+        s.settimeout(2)
+        return s.connect_ex((HOTE, PORT)) != 0
+
+
+def message_port_reserve() -> str:
+    return (f"Le chat ne peut pas démarrer : Windows a réservé le port {PORT} pour un autre usage "
+            "(souvent Docker ou WSL, au démarrage du PC).\n\n"
+            "Pour régler ça une fois pour toutes : double-clique sur « Reserver-le-port.bat », "
+            "dans le dossier du chat, et accepte la demande de Windows.\n\n"
+            "Sinon, redémarre le PC : la réservation change à chaque démarrage.")
+
+
+def alerter(texte: str):
+    """Le chat se lance sans fenetre noire : un arret au demarrage doit quand meme se voir."""
+    print(texte)
+    if sys.platform == "win32" and "--sans-navigateur" not in sys.argv:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, texte, "Chat pour Codex", 0x30)
+
+
 def relancer_instance() -> bool | None:
     connexion = HTTPConnection(HOTE, PORT, timeout=2)
     try:
@@ -885,6 +909,8 @@ def lancer():
         except OSError:
             remplacer = relancer_instance()
             if remplacer is None:
+                if port_sans_reponse():
+                    raise RuntimeError(message_port_reserve())
                 raise RuntimeError(f"Le port {PORT} est occupé. Choisis un autre CHAT_CODEX_PORT.")
             if not remplacer:
                 if "--sans-navigateur" not in sys.argv:
@@ -921,4 +947,5 @@ if __name__ == "__main__":
     try:
         lancer()
     except RuntimeError as erreur:
-        sys.exit(str(erreur))
+        alerter(str(erreur))
+        sys.exit(1)

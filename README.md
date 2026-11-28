@@ -27,6 +27,8 @@ Fermer la fenêtre pendant que Codex travaille ne coupe pas le travail : il se t
 
 Si le lanceur s'arrête sur un message, il indique ce qui manque : Python, Codex ou l'accès à PyPI. Si l'application s'ouvre mais que le moteur ne démarre pas, la cause s'affiche dans la fenêtre et dans `chat-codex.log`, dans le dossier de l'application.
 
+**Port réservé par Windows.** Au démarrage du PC, Windows peut donner le port du chat (8420) à Docker, WSL ou Hyper-V. Le chat l'annonce alors dans une fenêtre au lieu de s'ouvrir. Double-clique sur `Reserver-le-port.bat` et accepte la demande de Windows : le port est réservé au chat une fois pour toutes. Le partage réseau de Windows est coupé quelques secondes ; si Docker était ouvert, redémarre-le.
+
 **Réseau.** Les dépendances sont téléchargées depuis PyPI. Si la résolution DNS de Windows échoue pour `pypi.org` ou `files.pythonhosted.org`, l'installateur demande leurs adresses au résolveur public de Cloudflare (`1.1.1.1`, en HTTPS), pour ces deux noms seulement ; le certificat de PyPI reste vérifié. Sur un réseau où ce contact n'est pas souhaité, installe les dépendances à la main, depuis le dossier de l'application :
 
 ```powershell
