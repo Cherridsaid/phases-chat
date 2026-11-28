@@ -41,6 +41,14 @@ except ImportError as manque:  # lance sans fenetre noire : le manque doit quand
     texte = (f"Chat pour Codex ne peut pas démarrer : il manque un module Python ({manque.name}).\n\n"
              "À faire une fois, dans un terminal :  relance Lancer-Chat-Codex.bat, qui réinstalle les modules")
     print(texte)
+    try:
+        dossier = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / "ChatCodex"
+        dossier.mkdir(parents=True, exist_ok=True)
+        with (dossier / "pannes.jsonl").open("a", encoding="utf-8") as journal:
+            journal.write(json.dumps({"quand": time.strftime("%Y-%m-%d %H:%M:%S"), "code": "module",
+                                      "texte": texte.splitlines()[0], "repare": False}, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
     if sys.platform == "win32" and "--sans-navigateur" not in sys.argv:
         import ctypes
         ctypes.windll.user32.MessageBoxW(None, texte, "Chat pour Codex", 0x30)
@@ -67,6 +75,36 @@ MAX_FICHIER = 25 * 1024 * 1024
 # Fenetre d'application : Edge ou Chrome en mode « app », avec un profil a part
 # (pas d'extensions, et le processus vit tant que la fenetre est ouverte).
 PROFIL = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / "ChatCodex" / "fenetre"
+
+
+# Journal des pannes : chaque panne et chaque reparation, avec la date. Lu par « Diagnostic ».
+FICHIER_PANNES = PROFIL.parent / "pannes.jsonl"
+PORT_PREVU = PORT  # le port habituel ; PORT peut devenir un port de secours au lancement
+
+
+def noter_panne(code: str, texte: str, repare: bool):
+    print(texte)
+    try:
+        FICHIER_PANNES.parent.mkdir(parents=True, exist_ok=True)
+        with FICHIER_PANNES.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"quand": time.strftime("%Y-%m-%d %H:%M:%S"), "code": code,
+                                "texte": texte, "repare": repare}, ensure_ascii=False) + "\n")
+    except OSError:  # le journal est un confort : il ne doit jamais empecher le chat de tourner
+        pass
+
+
+def lire_pannes(combien=30) -> list:
+    try:
+        lignes = FICHIER_PANNES.read_text(encoding="utf-8").splitlines()[-combien:]
+    except OSError:
+        return []
+    pannes = []
+    for ligne in lignes:
+        try:
+            pannes.append(json.loads(ligne))
+        except ValueError:
+            continue
+    return pannes[::-1]
 NAVIGATEURS = [
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
@@ -193,6 +231,8 @@ class Moteur:
         maintenant = time.monotonic()
         self.relances = [t for t in self.relances if maintenant - t < 300]
         if self.arret_voulu or len(self.relances) >= 3:
+            if not self.arret_voulu:
+                noter_panne("moteur", "Le moteur Codex s'est arrêté trois fois en cinq minutes : relances automatiques suspendues.", False)
             self.diffuser({"type": "moteur_arrete", "erreurs": self.erreurs[-5:]})
             return
         self.relances.append(maintenant)
@@ -396,7 +436,7 @@ async def initialiser_moteur():
 
 
 async def relancer_moteur():
-    JOURNAL.error("Le moteur Codex s'est arrêté : relance automatique.")
+    noter_panne("moteur", "Le moteur Codex s'est arrêté : relancé automatiquement.", True)
     await asyncio.sleep(1)
     await initialiser_moteur()
     if moteur.vivant():
@@ -530,6 +570,36 @@ def lire_version(forcer: bool = False) -> dict:
         pass  # Une installation hors ligne peut toujours afficher sa version locale.
     _version.update(quand=time.monotonic(), info=info)
     return info
+
+
+@app.get("/api/diagnostic", dependencies=[Depends(jeton_requis)])
+def diagnostic():
+    return {"port": PORT, "port_prevu": PORT_PREVU, "secours": PORT != PORT_PREVU,
+            "moteur": moteur.vivant(), "relances": len(moteur.relances), "pannes": lire_pannes()}
+
+
+@app.post("/api/reparer", dependencies=[Depends(jeton_requis)])
+async def reparer(demande: dict = Body(...)):
+    """Reparations en un clic. Commandes fixes : rien de ce que la page envoie n'est execute."""
+    quoi = demande.get("quoi")
+    if quoi == "port":
+        outil = RACINE / "Reserver-le-port.bat"
+        if sys.platform != "win32" or not outil.is_file():
+            raise HTTPException(409, "Le fichier Reserver-le-port.bat est introuvable dans le dossier du chat.")
+        if not SANS_MOTEUR:  # en essai, rien n'est lance
+            os.startfile(outil)  # demande lui-meme les droits : Windows affiche sa question
+            noter_panne("port", "Réservation du port habituel demandée depuis le chat.", True)
+        return {"suite": "Accepte la demande de Windows. Ensuite, ferme le chat et relance-le : il reprendra son port habituel."}
+    if quoi == "moteur":
+        if SANS_MOTEUR or moteur.vivant():
+            raise HTTPException(409, "Le moteur Codex tourne déjà.")
+        moteur.relances = []
+        moteur.initialisation = True
+        await relancer_moteur()
+        if not moteur.vivant():
+            raise HTTPException(500, "Le moteur Codex n'a pas redémarré. " + (moteur.erreurs[-1] if moteur.erreurs else ""))
+        return {"suite": ""}
+    raise HTTPException(400, "Réparation inconnue")
 
 
 # Les reglages de la page (modele, dossier, derniere session...) sont gardes ici et non
@@ -924,21 +994,31 @@ def port_sans_reponse() -> bool:
 def message_port_reserve() -> str:
     return (f"Le chat ne peut pas démarrer : Windows a réservé le port {PORT} pour un autre usage "
             "(souvent Docker ou WSL, au démarrage du PC).\n\n"
-            "Pour régler ça une fois pour toutes : double-clique sur « Reserver-le-port.bat », "
-            "dans le dossier du chat, et accepte la demande de Windows.\n\n"
+            "La réparation réserve ce port au chat une fois pour toutes (fichier « Reserver-le-port.bat », "
+            "dans le dossier du chat ; Windows demandera ton accord).\n\n"
             "Sinon, redémarre le PC : la réservation change à chaque démarrage.")
 
 
-def alerter(texte: str):
-    """Le chat se lance sans fenetre noire : un arret au demarrage doit quand meme se voir."""
-    print(texte)
+def alerter(texte: str, code="demarrage", reparer_port=False):
+    """Fenetre de secours : le chat se lance sans fenetre noire, un arret au demarrage doit
+    quand meme se voir. Pour le port, elle propose la reparation tout de suite."""
+    noter_panne(code, texte.splitlines()[0], False)
     if sys.platform == "win32" and "--sans-navigateur" not in sys.argv:
         import ctypes
-        ctypes.windll.user32.MessageBoxW(None, texte, "Chat pour Codex", 0x30)
+        outil = RACINE / "Reserver-le-port.bat"
+        if reparer_port and outil.is_file():
+            oui = ctypes.windll.user32.MessageBoxW(None, texte + "\n\nRéserver le port maintenant ?", "Chat pour Codex", 0x34) == 6
+            if oui:
+                os.startfile(outil)
+        else:
+            ctypes.windll.user32.MessageBoxW(None, texte, "Chat pour Codex", 0x30)
 
 
 PORTS_SECOURS = (18420, 28420, 38420)  # eloignes les uns des autres : Windows reserve par blocs de 100
-PORT_CHOISI = "CHAT_CODEX_PORT" in os.environ  # port impose : pas de port de secours
+PORT_IMPOSE = "CHAT_CODEX_PORT" in os.environ  # port impose (essais)
+if os.environ.get("CHAT_CODEX_SECOURS"):  # essais : ports de secours choisis
+    PORTS_SECOURS = tuple(int(p) for p in os.environ["CHAT_CODEX_SECOURS"].split(","))
+SECOURS_PERMIS = not PORT_IMPOSE or bool(os.environ.get("CHAT_CODEX_SECOURS"))
 
 
 def changer_port(port: int):
@@ -980,12 +1060,12 @@ def lancer():
                 # Refuse, et personne ne repond : Windows a reserve le port. Le chat demarre
                 # sur un port de secours, ou rejoint le chat qui y tourne deja.
                 prevu = PORT
-                for secours in (() if PORT_CHOISI else PORTS_SECOURS):
+                for secours in (PORTS_SECOURS if SECOURS_PERMIS else ()):
                     changer_port(secours)
                     try:
                         sock.bind((HOTE, PORT))
                         lie = True
-                        print(f"Windows a réservé le port {prevu} : le chat démarre sur le port de secours {PORT}.")
+                        noter_panne("port", f"Windows a réservé le port {prevu} : le chat a démarré sur le port de secours {PORT}.", True)
                         break
                     except OSError:
                         remplacer = relancer_instance()
@@ -1032,5 +1112,6 @@ if __name__ == "__main__":
     try:
         lancer()
     except RuntimeError as erreur:
-        alerter(str(erreur))
+        port_reserve = "a réservé le port" in str(erreur)
+        alerter(str(erreur), "port" if port_reserve else "demarrage", reparer_port=port_reserve)
         sys.exit(1)

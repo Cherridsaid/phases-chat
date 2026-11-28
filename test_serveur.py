@@ -32,9 +32,11 @@ def pont_test(sans_moteur=True):
         port = prise.getsockname()[1]
         base = f"http://127.0.0.1:{port}"
         service = uvicorn.Server(uvicorn.Config(serveur.app, log_level="warning"))
-        with (patch.multiple(serveur, PORT=port, SANS_MOTEUR=sans_moteur,
+        with (patch.multiple(serveur, PORT=port, PORT_PREVU=port, SANS_MOTEUR=sans_moteur,
                              COFFRE=None, DOSSIER_IMAGES=Path(temp) / "images",
-                             FICHIER_PID=Path(temp) / "chat-codex.pid"),
+                             FICHIER_PID=Path(temp) / "chat-codex.pid",
+                             FICHIER_PANNES=Path(temp) / "pannes.jsonl",
+                             FICHIER_REGLAGES_PAGE=Path(temp) / "reglages-page.json"),
               patch.object(sys, "argv", [__file__, "--sans-navigateur"])):
             thread = threading.Thread(target=service.run, kwargs={"sockets": [prise]}, daemon=True)
             thread.start()
@@ -189,6 +191,79 @@ def verifier_demarrage_moteur_indisponible():
             terminer.set()
 
 
+def attendre_port(port, delai=20):
+    fin = time.time() + delai
+    while time.time() < fin:
+        with socket.socket() as s:
+            s.settimeout(0.5)
+            if s.connect_ex(("127.0.0.1", port)) == 0:
+                return True
+        time.sleep(0.3)
+    return False
+
+
+def verifier_pannes():
+    """Chaque panne est provoquée exprès : le chat doit s'en sortir seul ou le dire."""
+    ici = Path(serveur.__file__).resolve().parent
+    with tempfile.TemporaryDirectory() as profil:
+        env = {**os.environ, "CHAT_CODEX_SANS_MOTEUR": "1", "LOCALAPPDATA": profil}
+        lancer = [sys.executable, "serveur.py", "--sans-navigateur"]
+        # 1. Port refusé et personne n'y répond : démarrage sur le port de secours.
+        with socket.socket() as bloque:
+            bloque.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            bloque.bind(("127.0.0.1", 0))
+            refuse = bloque.getsockname()[1]
+            with socket.socket() as libre:
+                libre.bind(("127.0.0.1", 0))
+                secours = libre.getsockname()[1]
+            srv = subprocess.Popen(lancer, cwd=ici, env={**env, "CHAT_CODEX_PORT": str(refuse), "CHAT_CODEX_SECOURS": str(secours)})
+            try:
+                assert attendre_port(secours), "port refusé : le chat doit démarrer sur le port de secours"
+                base = f"http://127.0.0.1:{secours}"
+                jeton = re.search(r'name="jeton" content="([^"]+)"', requete(base, "/")[1].decode()).group(1)
+                diag = json.loads(requete(base, "/api/diagnostic", {"X-Jeton": jeton})[1])
+                assert diag["secours"] and diag["port"] == secours and diag["port_prevu"] == refuse, "le diagnostic doit dire le port de secours"
+                assert any(p["code"] == "port" and p["repare"] for p in diag["pannes"]), "la panne de port doit être au journal"
+            finally:
+                srv.terminate()
+                srv.wait(timeout=10)
+                (ici / f"chat-codex-{secours}.pid").unlink(missing_ok=True)
+            # 2. Aucun port de secours permis : arrêt avec un message clair, jamais une fenêtre vide.
+            r = subprocess.run(lancer, cwd=ici, env={**env, "CHAT_CODEX_PORT": str(refuse)}, capture_output=True, text=True, encoding="utf-8", timeout=30)
+            assert r.returncode == 1 and "a réservé le port" in r.stdout, "port refusé sans secours : message clair attendu"
+        # 3. Module Python manquant : message clair.
+        faux = Path(profil) / "faux-modules"
+        faux.mkdir()
+        (faux / "uvicorn.py").write_text('raise ImportError("absent", name="uvicorn")\n', encoding="utf-8")
+        r = subprocess.run(lancer, cwd=ici, env={**env, "PYTHONPATH": str(faux)}, capture_output=True, text=True, encoding="utf-8", timeout=30)
+        assert r.returncode == 1 and "il manque un module Python (uvicorn)" in r.stdout, "module manquant : message clair attendu"
+        codes = [json.loads(ligne)["code"] for ligne in (Path(profil) / "ChatCodex" / "pannes.jsonl").read_text(encoding="utf-8").splitlines()]
+        assert {"port", "module"} <= set(codes), f"le journal doit garder chaque panne : {codes}"
+
+        # 4. Moteur qui tombe : relancé tout seul, trois fois au plus, jamais après un arrêt voulu.
+        async def moteur_qui_tombe():
+            m = serveur.Moteur()
+            m.loop, m.proc = asyncio.get_running_loop(), object()
+            vus, relances = [], []
+            m.diffuser = vus.append
+
+            async def fausse_relance():
+                relances.append(1)
+                m.initialisation = False
+            with (patch.object(serveur, "relancer_moteur", fausse_relance),
+                  patch.object(serveur, "FICHIER_PANNES", Path(profil) / "pannes-moteur.jsonl")):
+                for _ in range(4):
+                    m._fin(m.proc)
+                    await asyncio.sleep(0)
+                assert len(relances) == 3, f"trois relances au plus, vu {len(relances)}"
+                assert vus and vus[-1]["type"] == "moteur_arrete", "après trois relances, la panne est dite"
+                m.relances, m.arret_voulu = [], True
+                m._fin(m.proc)
+                await asyncio.sleep(0)
+                assert len(relances) == 3, "un arrêt voulu ne relance pas le moteur"
+        asyncio.run(moteur_qui_tombe())
+
+
 def main():
     with pont_test() as base:
         def http(chemin, entetes=None, corps=None):
@@ -230,13 +305,25 @@ def main():
                 ws.send(json.dumps({"type": "appel", "id": 1, "method": methode, "params": params}))
                 rep = json.loads(ws.recv(timeout=5))
                 assert "non autoris" in rep["error"]["message"], f"{methode} doit etre refusee par la liste blanche"
+        # Auto-réparation : diagnostic, réparations et réglages gardés par le serveur.
+        assert http("/api/diagnostic")[0] == 401 and http("/api/reparer", None, b"{}")[0] == 401, "diagnostic et réparation sans jeton : refusés"
+        code, corps = http("/api/diagnostic", J)
+        assert code == 200 and json.loads(corps)["secours"] is False, "diagnostic : port habituel attendu"
+        JJ = {**J, "Content-Type": "application/json"}
+        assert http("/api/reparer", JJ, b'{"quoi": "format c:"}')[0] == 400, "réparation inconnue : refusée"
+        assert http("/api/reparer", JJ, b'{"quoi": "moteur"}')[0] == 409, "moteur : rien à relancer en essai"
+        assert http("/api/reglages-page", JJ, b'{"dernierFil": "abc"}')[0] == 200, "réglages : écriture acceptée"
+        assert json.loads(http("/api/reglages-page", J)[1]) == {"dernierFil": "abc"}, "réglages : relus à l'identique"
+        assert http("/api/reglages-page", JJ, json.dumps({"x": "a" * 70000}).encode())[0] == 413, "réglages trop gros : refusés"
         verifier_mise_a_jour(http, J)
         verifier_relance(http)
     verifier_demarrage_moteur_indisponible()
+    verifier_pannes()
     print("OK : 20 contrôles HTTP et WebSocket.")
     print("OK : lecture de version, délai, date inconnue, échec et reprise de la mise à jour simulée.")
     print("OK : un autre dossier ou un ancien PID ne remplace pas le serveur.")
     print("OK : la page reste accessible si le moteur tarde ou échoue au démarrage.")
+    print("OK : 4 pannes provoquées (port refusé, sans secours, module manquant, moteur qui tombe) et 6 contrôles d'auto-réparation.")
 
 
 if __name__ == "__main__":

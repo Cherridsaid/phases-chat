@@ -55,7 +55,7 @@
   const sessionVide = () => ({ items: VIDE, enCours: null, plan: null, usage: null, garde: gardeVide(), prochaine: null, charge: false, dansMoteur: false, curseur: null, erreur: null, collab: "default" });
   let etat = {
     connexion: "connexion", erreurMoteur: null, // connexion | pret | coupe | arrete
-    fils: VIDE, curseurFils: null, actif: null, sessions: {}, demandes: VIDE, pieces: VIDE, modeles: VIDE, limites: null, mcp: {}, erreur: null,
+    fils: VIDE, curseurFils: null, actif: null, diagnostic: null, sessions: {}, demandes: VIDE, pieces: VIDE, modeles: VIDE, limites: null, mcp: {}, erreur: null,
     compte: undefined, compteRequis: false, connexionCompte: null, // undefined = pas encore lu
     reglages: { mode: "accepter", modele: null, effort: null, rapide: false, dossier: "", epingles: [], ...lireReglages() },
   };
@@ -75,6 +75,15 @@
   function garderReglages() {
     clearTimeout(envoiReglages);
     envoiReglages = setTimeout(() => api("/api/reglages-page", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(etat.reglages) }).catch(() => {}), 500);
+  }
+  // Etat de sante du chat (port de secours, moteur, pannes passees) et reparations en un clic.
+  const lireDiagnostic = () => api("/api/diagnostic").then((d) => maj((e) => ({ ...e, diagnostic: d }))).catch(() => {});
+  async function reparer(quoi) {
+    try {
+      const r = await api("/api/reparer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ quoi }) });
+      if (r.suite) signaler(r.suite);
+    } catch (err) { signaler(err); }
+    lireDiagnostic();
   }
   let reglagesRepris = false;
   async function reprendreReglages() {
@@ -289,6 +298,7 @@
   async function demarrage() {
     try {
       await reprendreReglages();
+      lireDiagnostic();
       const [modeles, , limites] = await Promise.all([appeler("model/list", {}), chargerFils(), appeler("account/rateLimits/read").catch(() => null)]);
       const liste = (modeles.data || []).filter((m) => !m.hidden).map((m) => ({
         id: m.id, nom: m.displayName || m.id, defaut: !!m.isDefault, effortDefaut: m.defaultReasoningEffort,
@@ -761,18 +771,26 @@
   const RACCOURCIS = [["Entrée", "Envoyer le message"], ["Maj + Entrée", "Aller à la ligne"], ["Échap", "Fermer un menu"], ["Ctrl + R", "Recharger le chat"], ["Windows + H", "Dictée de Windows"]];
   function MenuCompte() {
     const compte = utiliser((e) => e.compte);
-    const [ouvert, setOuvert] = useState(false), [raccourcis, setRaccourcis] = useState(false);
-    const fermer = () => { setOuvert(false); setRaccourcis(false); };
+    const [ouvert, setOuvert] = useState(false), [raccourcis, setRaccourcis] = useState(false), [sante, setSante] = useState(false);
+    const diag = utiliser((e) => e.diagnostic);
+    const fermer = () => { setOuvert(false); setRaccourcis(false); setSante(false); };
     const formule = compte && compte.planType && compte.planType !== "unknown" ? compte.planType : "";
     const nom = !compte ? "Non connecté" : compte.type === "chatgpt" ? "ChatGPT" : compte.type === "apiKey" ? "Clé API" : compte.type;
     const ligne = (icone, texte, action, externe, rouge) => html`<button key=${texte} type="button" onClick=${action} className=${"w-full text-left px-2.5 py-1.5 rounded-custom flex items-center gap-2.5 hover:bg-app " + (rouge ? "text-rose-600" : "text-mainText")}><${Icone} n=${icone} c="text-[16px] text-mutedText flex-shrink-0" /><span className="flex-1 truncate">${texte}</span>${externe ? html`<${Icone} n="open_in_new" c="text-[13px] text-mutedText" />` : null}</button>`;
     return html`<div className="relative mt-2">
       <${Menu} ouvert=${ouvert} fermer=${fermer} largeur="w-[250px]">
         ${compte && compte.email ? html`<div className="px-2.5 py-1.5 text-[11px] font-mono text-mutedText truncate border-b border-borderSubtle/60 mb-1" title=${compte.email}>${compte.email}</div>` : null}
-        ${raccourcis ? html`<div className="px-2.5 py-1 space-y-1.5">${RACCOURCIS.map(([touche, effet]) => html`<div key=${touche} className="flex items-center justify-between gap-3"><span className="text-gray-700">${effet}</span><span className="font-mono text-[11px] text-mutedText bg-app border border-borderSubtle rounded px-1.5 py-0.5 flex-shrink-0">${touche}</span></div>`)}
+        ${sante ? html`<div className="px-2.5 py-1 space-y-1.5 text-[12px]">
+            <div className="flex justify-between gap-3"><span className="text-gray-700">Port</span><span className="font-mono text-[11px]">${diag ? diag.port + (diag.secours ? " (secours)" : "") : "…"}</span></div>
+            <div className="flex justify-between gap-3"><span className="text-gray-700">Moteur Codex</span><span className=${diag && diag.moteur ? "text-emerald-700" : "text-rose-600"}>${diag ? (diag.moteur ? "en marche" : "arrêté") : "…"}</span></div>
+            <div className="border-t border-borderSubtle/60 pt-1.5 text-mutedText text-[11px] uppercase tracking-wide">Pannes récentes</div>
+            <div className="max-h-[220px] overflow-y-auto space-y-1.5">${diag && diag.pannes.length ? diag.pannes.map((p, i) => html`<div key=${i} className="leading-snug"><div className="font-mono text-[10.5px] text-mutedText">${p.quand} · <span className=${p.repare ? "text-emerald-700" : "text-rose-600"}>${p.repare ? "réparé" : "à voir"}</span></div><div className="text-gray-700">${p.texte}</div></div>`) : html`<div className="text-mutedText">Aucune panne enregistrée.</div>`}</div>
+            <button type="button" onClick=${() => setSante(false)} className="text-[11.5px] text-mutedText hover:text-mainText pt-1">Retour</button></div>`
+          : raccourcis ? html`<div className="px-2.5 py-1 space-y-1.5">${RACCOURCIS.map(([touche, effet]) => html`<div key=${touche} className="flex items-center justify-between gap-3"><span className="text-gray-700">${effet}</span><span className="font-mono text-[11px] text-mutedText bg-app border border-borderSubtle rounded px-1.5 py-0.5 flex-shrink-0">${touche}</span></div>`)}
             <button type="button" onClick=${() => setRaccourcis(false)} className="text-[11.5px] text-mutedText hover:text-mainText pt-1">Retour</button></div>`
           : html`${LIENS_COMPTE.slice(0, 2).map(([icone, texte, adresse]) => ligne(icone, texte, () => { window.open(adresse, "_blank", "noopener"); fermer(); }, true))}
             ${ligne("keyboard", "Raccourcis clavier", () => setRaccourcis(true))}
+            ${ligne("troubleshoot", "Diagnostic", () => { lireDiagnostic(); setSante(true); })}
             <div className="border-t border-borderSubtle/60 my-1"></div>
             ${LIENS_COMPTE.slice(2).map(([icone, texte, adresse]) => ligne(icone, texte, () => { window.open(adresse, "_blank", "noopener"); fermer(); }, true))}
             ${compte ? html`<div className="border-t border-borderSubtle/60 my-1"></div>${ligne("logout", "Se déconnecter", () => { fermer(); seDeconnecter(); }, false, true)}` : null}`}
@@ -1119,8 +1137,11 @@
     const enCours = utiliser((e) => !!(e.sessions[e.actif] && e.sessions[e.actif].enCours)), connexion = utiliser((e) => e.connexion), erreur = utiliser((e) => e.erreur);
     const erreurMoteur = utiliser((e) => e.erreurMoteur);
     const sansCompte = utiliser((e) => e.compte === null && e.compteRequis);
-    const bandeau = connexion === "coupe" ? "Connexion au chat perdue. Nouvelle tentative…" : connexion === "arrete" ? "Le moteur Codex est arrêté. Relance l’application depuis le fichier du Bureau." : connexion === "connexion" ? "Connexion au moteur Codex…"
+    const bandeau = connexion === "coupe" ? "Connexion au chat perdue. Nouvelle tentative…" : connexion === "arrete" ? "Le moteur Codex est arrêté : les relances automatiques n'ont pas suffi." : connexion === "connexion" ? "Connexion au moteur Codex…"
       : sansCompte ? "Codex n'est pas connecté. Connecte-toi dans la colonne de droite : abonnement ChatGPT ou clé API." : "";
+    const secours = utiliser((e) => !!(e.diagnostic && e.diagnostic.secours));
+    const avis = bandeau || (secours ? "Windows a réservé le port habituel du chat : il tourne sur un port de secours, tout fonctionne. « Réparer » lui rend son port pour de bon." : "");
+    const reparation = connexion === "arrete" ? ["Relancer le moteur", "moteur"] : !bandeau && secours ? ["Réparer", "port"] : null;
     const [survol, setSurvol] = useState(false);
     const glisse = (ev) => { if ([...ev.dataTransfer.types].includes("Files")) { ev.preventDefault(); setSurvol(true); } };
     return html`<main onDragOver=${glisse} onDragLeave=${(ev) => { if (!ev.currentTarget.contains(ev.relatedTarget)) setSurvol(false); }} onDrop=${(ev) => { ev.preventDefault(); setSurvol(false); deposer(ev.dataTransfer); }} className="relative flex-1 flex flex-col h-full bg-surface min-w-0 overflow-hidden">
@@ -1133,7 +1154,7 @@
         </div>
         ${fil ? html`<span className="text-[11.5px] font-mono text-mutedText truncate" title=${fil.cwd}>${fil.cwd}</span>` : null}
       </header>
-      ${bandeau ? html`<div className="px-6 py-2 bg-amber-50 border-b border-amberWarn/30 text-amberWarn text-[12.5px] flex items-center gap-2"><${Icone} n="sync_problem" c="text-[16px]" />${bandeau}</div>` : null}
+      ${avis ? html`<div className="px-6 py-2 bg-amber-50 border-b border-amberWarn/30 text-amberWarn text-[12.5px] flex items-center gap-2"><${Icone} n="sync_problem" c="text-[16px]" /><span className="flex-1">${avis}</span>${reparation ? html`<button type="button" onClick=${() => reparer(reparation[1])} className="flex-shrink-0 px-2.5 py-1 rounded-custom bg-amberWarn text-white font-medium hover:opacity-90">${reparation[0]}</button>` : null}</div>` : null}
       ${connexion === "arrete" && erreurMoteur ? html`<details className="px-6 py-2 border-b border-borderSubtle text-[12px] flex-shrink-0"><summary className="cursor-pointer">Détail du démarrage de Codex</summary><p className="mt-1 break-words font-mono">${erreurMoteur}</p></details>` : null}
       ${erreur ? html`<div className="px-6 py-2 bg-rose-50 border-b border-rose-200 text-rose-700 text-[12.5px] flex items-center justify-between gap-3"><span className="flex items-center gap-2 min-w-0"><${Icone} n="error" c="text-[16px] flex-shrink-0" /><span className="truncate">${erreur}</span></span><button type="button" onClick=${() => maj((e) => ({ ...e, erreur: null }))} className="hover:text-rose-900 flex-shrink-0"><${Icone} n="close" c="text-[16px]" /></button></div>` : null}
       ${actif ? html`<${Conversation} fil=${actif} />` : html`<div className="flex-1 overflow-y-auto"><${Accueil} /></div>`}
