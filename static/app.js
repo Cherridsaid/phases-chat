@@ -68,6 +68,20 @@
   function regler(morceau) {
     maj((e) => ({ ...e, reglages: { ...e.reglages, ...morceau } }));
     try { localStorage.setItem(CLE, JSON.stringify(etat.reglages)); } catch { /* stockage indisponible : on continue */ }
+    garderReglages();
+  }
+  // Les reglages sont aussi gardes par le serveur : ils suivent le chat s'il change de port.
+  let envoiReglages = 0;
+  function garderReglages() {
+    clearTimeout(envoiReglages);
+    envoiReglages = setTimeout(() => api("/api/reglages-page", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(etat.reglages) }).catch(() => {}), 500);
+  }
+  let reglagesRepris = false;
+  async function reprendreReglages() {
+    if (reglagesRepris) return; reglagesRepris = true;
+    const gardes = await api("/api/reglages-page").catch(() => ({}));
+    if (Object.keys(gardes).length) maj((e) => ({ ...e, reglages: { ...e.reglages, ...gardes } }));
+    else garderReglages(); // premier lancement avec cette fonction : le serveur recoit ceux du navigateur
   }
 
   function poserElement(s, item) {
@@ -139,6 +153,10 @@
     if (msg.type === "pret") {
       const connexion = msg.initialisation ? "connexion" : msg.vivant ? "pret" : "arrete";
       maj((e) => ({ ...e, connexion, erreurMoteur: connexion === "arrete" ? msg.erreurs?.at(-1) || null : null, demandes: VIDE }));
+      if (msg.relance) { // le moteur est tombe puis a ete relance : il ne connait plus aucune session
+        maj((e) => ({ ...e, sessions: Object.fromEntries(Object.entries(e.sessions).map(([id, s]) => [id, { ...s, dansMoteur: false }])) }));
+        signaler("Le moteur Codex s'était arrêté : il a été relancé tout seul. Si un travail était en cours, renvoie ton message.");
+      }
       (msg.demandes || []).forEach(traiterDemande);
       if (msg.vivant) lireCompte();
       if (msg.vivant) demarrage().then(() => { if (dejaConnecte) resynchroniser(); dejaConnecte = true; });
@@ -270,6 +288,7 @@
   }
   async function demarrage() {
     try {
+      await reprendreReglages();
       const [modeles, , limites] = await Promise.all([appeler("model/list", {}), chargerFils(), appeler("account/rateLimits/read").catch(() => null)]);
       const liste = (modeles.data || []).filter((m) => !m.hidden).map((m) => ({
         id: m.id, nom: m.displayName || m.id, defaut: !!m.isDefault, effortDefaut: m.defaultReasoningEffort,

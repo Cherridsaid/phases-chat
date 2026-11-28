@@ -32,7 +32,7 @@ def pont_test(sans_moteur=True):
         port = prise.getsockname()[1]
         base = f"http://127.0.0.1:{port}"
         service = uvicorn.Server(uvicorn.Config(serveur.app, log_level="warning"))
-        with (patch.multiple(serveur, PORT=port, ORIGINES={base}, SANS_MOTEUR=sans_moteur,
+        with (patch.multiple(serveur, PORT=port, SANS_MOTEUR=sans_moteur,
                              COFFRE=None, DOSSIER_IMAGES=Path(temp) / "images",
                              FICHIER_PID=Path(temp) / "chat-codex.pid"),
               patch.object(sys, "argv", [__file__, "--sans-navigateur"])):

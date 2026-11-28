@@ -34,8 +34,17 @@ from datetime import datetime
 from http.client import HTTPConnection, HTTPException as ErreurHTTP
 from pathlib import Path
 
-import uvicorn
-from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+try:
+    import uvicorn
+    from fastapi import Body, Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+except ImportError as manque:  # lance sans fenetre noire : le manque doit quand meme se voir
+    texte = (f"Chat pour Codex ne peut pas démarrer : il manque un module Python ({manque.name}).\n\n"
+             "À faire une fois, dans un terminal :  relance Lancer-Chat-Codex.bat, qui réinstalle les modules")
+    print(texte)
+    if sys.platform == "win32" and "--sans-navigateur" not in sys.argv:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, texte, "Chat pour Codex", 0x30)
+    sys.exit(1)
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -47,7 +56,8 @@ COFFRE_CONFIGURE = os.environ.get("CHAT_CODEX_COFFRE")
 COFFRE = Path(COFFRE_CONFIGURE).expanduser() if COFFRE_CONFIGURE else None
 SANS_MOTEUR = os.environ.get("CHAT_CODEX_SANS_MOTEUR") == "1"  # pour les tests
 JETON = secrets.token_urlsafe(32)
-ORIGINES = {f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"}
+def origines() -> set:  # calculees a la demande : le port peut etre un port de secours
+    return {f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"}
 GRAPHIFY = shutil.which("graphify") or next(
     (str(p) for p in (Path.home() / ".local" / "bin").glob("graphify*") if p.is_file()), None)
 DOSSIER_IMAGES = Path(tempfile.gettempdir()) / "chat-codex-images"
@@ -119,6 +129,8 @@ class Moteur:
         self.demandes = {}   # id moteur -> demande en attente (autorisation, question, outil)
         self.tours = set()
         self.clients = set()
+        self.arret_voulu = False  # arret demande (fermeture, mise a jour) : pas de relance
+        self.relances = []        # heures des relances automatiques recentes
         self.erreurs = []    # dernieres lignes de stderr, pour le diagnostic
         self.verrou = threading.Lock()
 
@@ -132,6 +144,7 @@ class Moteur:
 
     def demarrer(self, loop):
         self.loop = loop
+        self.arret_voulu = False
         self.erreurs = []
         environnement = os.environ.copy()
         # Utilise le dossier Codex habituel lorsque la résolution du profil Windows échoue.
@@ -173,8 +186,18 @@ class Moteur:
         self.attentes.clear()
         self.demandes.clear()
         self.tours.clear()
-        if not self.initialisation:
+        if self.initialisation:
+            return
+        # Arret que personne n'a demande : le moteur est relance tout seul, trois fois au
+        # plus en cinq minutes (au-dela, la panne est durable et on le dit).
+        maintenant = time.monotonic()
+        self.relances = [t for t in self.relances if maintenant - t < 300]
+        if self.arret_voulu or len(self.relances) >= 3:
             self.diffuser({"type": "moteur_arrete", "erreurs": self.erreurs[-5:]})
+            return
+        self.relances.append(maintenant)
+        self.initialisation = True
+        asyncio.ensure_future(relancer_moteur())
 
     def _lire_erreurs(self, proc):
         for ligne in proc.stderr:
@@ -250,6 +273,7 @@ class Moteur:
                 client.poster({"type": "reponse", "id": id_page, "result": msg.get("result"), "error": msg.get("error")})
 
     def arreter(self):
+        self.arret_voulu = True
         if not self.vivant():
             return
         try:
@@ -371,6 +395,14 @@ async def initialiser_moteur():
         moteur.diffuser(moteur.etat_pont())
 
 
+async def relancer_moteur():
+    JOURNAL.error("Le moteur Codex s'est arrêté : relance automatique.")
+    await asyncio.sleep(1)
+    await initialiser_moteur()
+    if moteur.vivant():
+        moteur.diffuser({**moteur.etat_pont(), "relance": True})
+
+
 async def veiller_fenetre():
     # Uvicorn n'accepte les connexions qu'après la fin du démarrage ASGI.
     while SERVEUR is not None and not SERVEUR.started:
@@ -413,10 +445,11 @@ async def vie(app: FastAPI):
 app = FastAPI(lifespan=vie, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
-CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-       "font-src https://fonts.gstatic.com; img-src 'self' data: blob: https:; "  # https: = photos du web citees par Codex
-       f"connect-src 'self' ws://127.0.0.1:{PORT} ws://localhost:{PORT}; "
-       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+def csp() -> str:  # calculee a la demande : le port peut etre un port de secours
+    return ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src https://fonts.gstatic.com; img-src 'self' data: blob: https:; "  # https: = photos du web citees par Codex
+            f"connect-src 'self' ws://127.0.0.1:{PORT} ws://localhost:{PORT}; "
+            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
 @app.middleware("http")
@@ -425,7 +458,7 @@ async def entetes(request: Request, suite):
     rep.headers["Cache-Control"] = "no-store"
     rep.headers["X-Content-Type-Options"] = "nosniff"
     rep.headers["Referrer-Policy"] = "no-referrer"
-    rep.headers["Content-Security-Policy"] = CSP
+    rep.headers["Content-Security-Policy"] = csp()
     return rep
 
 
@@ -497,6 +530,30 @@ def lire_version(forcer: bool = False) -> dict:
         pass  # Une installation hors ligne peut toujours afficher sa version locale.
     _version.update(quand=time.monotonic(), info=info)
     return info
+
+
+# Les reglages de la page (modele, dossier, derniere session...) sont gardes ici et non
+# dans le seul navigateur : ils suivent le chat s'il demarre sur un port de secours.
+FICHIER_REGLAGES_PAGE = PROFIL.parent / "reglages-page.json"
+
+
+@app.get("/api/reglages-page", dependencies=[Depends(jeton_requis)])
+def lire_reglages_page():
+    try:
+        donnees = json.loads(FICHIER_REGLAGES_PAGE.read_text(encoding="utf-8"))
+        return donnees if isinstance(donnees, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+@app.post("/api/reglages-page", dependencies=[Depends(jeton_requis)])
+def ecrire_reglages_page(reglages: dict = Body(...)):
+    texte = json.dumps(reglages, ensure_ascii=False)
+    if len(texte) > 65536:
+        raise HTTPException(413, "Réglages trop volumineux")
+    FICHIER_REGLAGES_PAGE.parent.mkdir(parents=True, exist_ok=True)
+    FICHIER_REGLAGES_PAGE.write_text(texte, encoding="utf-8")
+    return {"ok": True}
 
 
 @app.get("/api/version", dependencies=[Depends(jeton_requis)])
@@ -787,7 +844,7 @@ def motif_refus(methode, params) -> str | None:
 
 @app.websocket("/ws")
 async def pont(ws: WebSocket):
-    if ws.headers.get("origin") not in ORIGINES:  # une page d'un autre site ne passe pas
+    if ws.headers.get("origin") not in origines():  # une page d'un autre site ne passe pas
         await ws.close(code=1008)
         return
     await ws.accept()
@@ -880,6 +937,16 @@ def alerter(texte: str):
         ctypes.windll.user32.MessageBoxW(None, texte, "Chat pour Codex", 0x30)
 
 
+PORTS_SECOURS = (18420, 28420, 38420)  # eloignes les uns des autres : Windows reserve par blocs de 100
+PORT_CHOISI = "CHAT_CODEX_PORT" in os.environ  # port impose : pas de port de secours
+
+
+def changer_port(port: int):
+    global PORT, FICHIER_PID
+    PORT = port
+    FICHIER_PID = RACINE / ("chat-codex.pid" if PORT == 8420 else f"chat-codex-{PORT}.pid")
+
+
 def relancer_instance() -> bool | None:
     connexion = HTTPConnection(HOTE, PORT, timeout=2)
     try:
@@ -908,25 +975,43 @@ def lancer():
             sock.bind((HOTE, PORT))
         except OSError:
             remplacer = relancer_instance()
-            if remplacer is None:
-                if port_sans_reponse():
+            lie = False
+            if remplacer is None and port_sans_reponse():
+                # Refuse, et personne ne repond : Windows a reserve le port. Le chat demarre
+                # sur un port de secours, ou rejoint le chat qui y tourne deja.
+                prevu = PORT
+                for secours in (() if PORT_CHOISI else PORTS_SECOURS):
+                    changer_port(secours)
+                    try:
+                        sock.bind((HOTE, PORT))
+                        lie = True
+                        print(f"Windows a réservé le port {prevu} : le chat démarre sur le port de secours {PORT}.")
+                        break
+                    except OSError:
+                        remplacer = relancer_instance()
+                        if remplacer is not None:
+                            break
+                else:
+                    changer_port(prevu)
                     raise RuntimeError(message_port_reserve())
-                raise RuntimeError(f"Le port {PORT} est occupé. Choisis un autre CHAT_CODEX_PORT.")
-            if not remplacer:
-                if "--sans-navigateur" not in sys.argv:
-                    ouvrir_fenetre()
-                    time.sleep(2)  # la nouvelle fenetre doit exister avant d'etre marquee
-                    marquer_fenetre(15)
-                return
-            for _ in range(100):
-                time.sleep(0.1)
-                try:
-                    sock.bind((HOTE, PORT))
-                    break
-                except OSError:
-                    continue
-            else:
-                raise RuntimeError("Le port est encore occupé après la demande de relance.")
+            if not lie:
+                if remplacer is None:
+                    raise RuntimeError(f"Le port {PORT} est occupé. Choisis un autre CHAT_CODEX_PORT.")
+                if not remplacer:
+                    if "--sans-navigateur" not in sys.argv:
+                        ouvrir_fenetre()
+                        time.sleep(2)  # la nouvelle fenetre doit exister avant d'etre marquee
+                        marquer_fenetre(15)
+                    return
+                for _ in range(100):
+                    time.sleep(0.1)
+                    try:
+                        sock.bind((HOTE, PORT))
+                        break
+                    except OSError:
+                        continue
+                else:
+                    raise RuntimeError("Le port est encore occupé après la demande de relance.")
         marqueur = json.dumps({"pid": os.getpid(), "instance": INSTANCE})
         FICHIER_PID.write_text(marqueur, encoding="utf-8")
         print(f"Chat local Codex : http://{HOTE}:{PORT}  (ferme la fenêtre du chat pour arrêter)")
