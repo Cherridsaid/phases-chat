@@ -12,8 +12,9 @@ Client Windows indépendant pour le moteur local de Codex. Donne une consigne da
 
 ## Prérequis
 
-- Windows, Python 3.12 avec Tkinter et le lanceur `py`.
-- Le [Codex CLI officiel](https://developers.openai.com/codex/cli/), accessible avec `codex --version`.
+- Windows 10 ou 11.
+- Python 3.12 : s'il manque, le lanceur propose de l'installer par Windows (winget), après ton accord.
+- Le [Codex CLI officiel](https://developers.openai.com/codex/cli/) : s'il manque, le chat s'ouvre quand même et propose de l'installer par Windows (paquet `OpenAI.Codex`, édité par OpenAI), après ton accord. Il te demande ensuite de te connecter.
 - Microsoft Edge ou Google Chrome pour la fenêtre dédiée. Le navigateur par défaut sert de solution de repli.
 
 ## Installer et démarrer
@@ -44,6 +45,8 @@ Le serveur écoute sur `127.0.0.1`, sur le port `8420` par défaut. Pour ouvrir 
 Le menu du modèle décrit les niveaux de raisonnement disponibles et indique le niveau par défaut du modèle. Les niveaux avancés **Max** et **Ultra**, lorsqu'ils sont proposés, consomment le quota plus rapidement.
 
 ## Mettre à jour Codex CLI
+
+Codex CLI se met à jour tout seul : au lancement, au plus une fois par jour, avant le démarrage du moteur. Le chat passe par npm si Codex a été installé avec Node.js, sinon par l'installateur de Windows. Chaque mise à jour est notée dans « Diagnostic ». Pour la couper, mets `"maj_auto": false` dans `reglages.json` (ou `CHAT_CODEX_MAJ_AUTO=0`).
 
 La carte de version lit la version installée et consulte le registre npm pour connaître la dernière publication. Son bouton de mise à jour installe la version indiquée de `@openai/codex` avec npm. Cette opération modifie aussi le Codex CLI global utilisé dans ton terminal. Termine ton travail avant de lancer la mise à jour, qui redémarre le moteur local.
 

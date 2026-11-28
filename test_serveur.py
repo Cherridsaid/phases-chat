@@ -101,6 +101,7 @@ def verifier_mise_a_jour(http, entetes):
 
     with (patch.dict(os.environ, CHAT_CODEX_DELAI_MAJ_HEURES="72"),
           patch.object(serveur, "_commande", side_effect=commande),
+          patch.object(serveur, "methode_maj", return_value="npm"),
           patch.object(serveur, "SANS_MOTEUR", False),
           patch.object(serveur.moteur, "arreter") as arreter,
           patch.object(serveur, "demarrer_moteur", new_callable=AsyncMock) as demarrer):
@@ -189,6 +190,53 @@ def verifier_demarrage_moteur_indisponible():
             assert requete(base, "/")[0] == 200, "la page doit rester ouverte après l'échec du moteur"
         finally:
             terminer.set()
+
+
+def verifier_installation_codex(http, entetes):
+    """Codex CLI absent : installé par Windows après un oui, jamais autrement."""
+    assert http("/api/installer-codex", None, b"")[0] == 401, "installation sans jeton : refusée"
+    lancees = []
+
+    def commande(*args, attente=60):
+        lancees.append(args)
+        if echec:
+            raise subprocess.CalledProcessError(1, args)
+        return ""
+
+    echec = False
+    with (patch.object(serveur, "_commande", side_effect=commande),
+          patch.object(serveur.shutil, "which", return_value="winget"),
+          patch.object(serveur, "initialiser_moteur", new_callable=AsyncMock) as demarrage):
+        with patch.object(serveur, "codex_present", return_value=True):
+            assert http("/api/installer-codex", entetes, b"")[0] == 409, "Codex déjà là : rien à installer"
+        assert not lancees, "aucune commande tant que Codex est présent"
+        with patch.object(serveur, "codex_present", side_effect=[False, True]):
+            assert http("/api/installer-codex", entetes, b"")[0] == 200, "installation acceptée"
+        assert lancees == [("winget", "install", *serveur.WINGET_CODEX)], f"seule la commande officielle est lancée : {lancees}"
+        demarrage.assert_awaited_once()
+        serveur.moteur.initialisation = False  # le vrai demarrage le remet a zero
+        echec = True
+        with patch.object(serveur, "codex_present", return_value=False):
+            assert http("/api/installer-codex", entetes, b"")[0] == 502, "échec de l'installation : dit clairement"
+    serveur.moteur.initialisation = False
+    codes = [p["code"] + str(p["repare"]) for p in serveur.lire_pannes()]
+    assert "codexTrue" in codes and "codexFalse" in codes, f"installation et échec au journal : {codes}"
+
+    # Mise à jour automatique : au plus une fois par jour, et jamais bloquante.
+    faites = []
+    info = {"installee": "1.0.0", "derniere": "1.1.0", "age_heures": None, "delai_heures": 0, "attente_heures": 0}
+    with tempfile.TemporaryDirectory() as temp:
+        with (patch.object(serveur, "FICHIER_VERIF_MAJ", Path(temp) / "verif"),
+              patch.dict(os.environ, CHAT_CODEX_MAJ_AUTO="1"),
+              patch.object(serveur, "lire_version", return_value=info),
+              patch.object(serveur, "installer_version", side_effect=faites.append)):
+            serveur.maj_auto()
+            serveur.maj_auto()
+            assert faites == ["1.1.0"], f"une seule mise à jour par jour : {faites}"
+            with patch.dict(os.environ, CHAT_CODEX_MAJ_AUTO="0"):
+                (Path(temp) / "verif").unlink()
+                serveur.maj_auto()
+            assert faites == ["1.1.0"], "mise à jour automatique coupée : rien ne s'installe"
 
 
 def attendre_port(port, delai=20):
@@ -315,6 +363,7 @@ def main():
         assert http("/api/reglages-page", JJ, b'{"dernierFil": "abc"}')[0] == 200, "réglages : écriture acceptée"
         assert json.loads(http("/api/reglages-page", J)[1]) == {"dernierFil": "abc"}, "réglages : relus à l'identique"
         assert http("/api/reglages-page", JJ, json.dumps({"x": "a" * 70000}).encode())[0] == 413, "réglages trop gros : refusés"
+        verifier_installation_codex(http, J)
         verifier_mise_a_jour(http, J)
         verifier_relance(http)
     verifier_demarrage_moteur_indisponible()
@@ -324,6 +373,7 @@ def main():
     print("OK : un autre dossier ou un ancien PID ne remplace pas le serveur.")
     print("OK : la page reste accessible si le moteur tarde ou échoue au démarrage.")
     print("OK : 4 pannes provoquées (port refusé, sans secours, module manquant, moteur qui tombe) et 6 contrôles d'auto-réparation.")
+    print("OK : installation de Codex CLI simulée (présent, absent, échec) et mise à jour automatique une fois par jour.")
 
 
 if __name__ == "__main__":

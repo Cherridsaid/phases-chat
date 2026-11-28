@@ -55,7 +55,7 @@
   const sessionVide = () => ({ items: VIDE, enCours: null, plan: null, usage: null, garde: gardeVide(), prochaine: null, charge: false, dansMoteur: false, curseur: null, erreur: null, collab: "default" });
   let etat = {
     connexion: "connexion", erreurMoteur: null, // connexion | pret | coupe | arrete
-    fils: VIDE, curseurFils: null, actif: null, diagnostic: null, sessions: {}, demandes: VIDE, pieces: VIDE, modeles: VIDE, limites: null, mcp: {}, erreur: null,
+    fils: VIDE, curseurFils: null, actif: null, diagnostic: null, installation: false, sessions: {}, demandes: VIDE, pieces: VIDE, modeles: VIDE, limites: null, mcp: {}, erreur: null,
     compte: undefined, compteRequis: false, connexionCompte: null, // undefined = pas encore lu
     reglages: { mode: "accepter", modele: null, effort: null, rapide: false, dossier: "", epingles: [], ...lireReglages() },
   };
@@ -78,7 +78,17 @@
   }
   // Etat de sante du chat (port de secours, moteur, pannes passees) et reparations en un clic.
   const lireDiagnostic = () => api("/api/diagnostic").then((d) => maj((e) => ({ ...e, diagnostic: d }))).catch(() => {});
+  // Codex CLI absent : le chat propose de l'installer, et ne le fait qu'apres un oui.
+  async function installerCodex() {
+    if (!window.confirm("Installer Codex CLI maintenant ?\n\nC'est le programme officiel d'OpenAI que ce chat pilote. Windows le télécharge et l'installe (deux à trois minutes). Tu te connecteras ensuite avec ton compte ChatGPT ou une clé API.")) return;
+    maj((e) => ({ ...e, installation: true, erreur: null }));
+    try { await api("/api/installer-codex", { method: "POST" }); }
+    catch (err) { signaler(err); }
+    maj((e) => ({ ...e, installation: false }));
+    lireDiagnostic();
+  }
   async function reparer(quoi) {
+    if (quoi === "codex") return installerCodex();
     try {
       const r = await api("/api/reparer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ quoi }) });
       if (r.suite) signaler(r.suite);
@@ -167,6 +177,7 @@
         signaler("Le moteur Codex s'était arrêté : il a été relancé tout seul. Si un travail était en cours, renvoie ton message.");
       }
       (msg.demandes || []).forEach(traiterDemande);
+      lireDiagnostic(); // meme moteur arrete : c'est lui qui dit si Codex CLI manque
       if (msg.vivant) lireCompte();
       if (msg.vivant) demarrage().then(() => { if (dejaConnecte) resynchroniser(); dejaConnecte = true; });
     }
@@ -1140,10 +1151,19 @@
     const bandeau = connexion === "coupe" ? "Connexion au chat perdue. Nouvelle tentative…" : connexion === "arrete" ? "Le moteur Codex est arrêté : les relances automatiques n'ont pas suffi." : connexion === "connexion" ? "Connexion au moteur Codex…"
       : sansCompte ? "Codex n'est pas connecté. Connecte-toi dans la colonne de droite : abonnement ChatGPT ou clé API." : "";
     const secours = utiliser((e) => !!(e.diagnostic && e.diagnostic.secours));
+    const sansCodex = utiliser((e) => !!(e.diagnostic && e.diagnostic.codex === false)), installation = utiliser((e) => e.installation);
+    const ecranInstallation = !installation ? null : html`<main className="relative flex-1 flex flex-col items-center justify-center h-full bg-surface min-w-0 gap-3 px-8 text-center"><span className="w-6 h-6 rounded-full border-2 border-cobalt border-t-transparent animate-spin"></span><p className="font-heading font-semibold text-[17px]">Installation de Codex CLI…</p><p className="text-[13px] text-mutedText max-w-md">Windows télécharge et installe le programme officiel d'OpenAI. Deux à trois minutes ; le chat démarre tout seul ensuite.</p></main>`;
+    const ecranSansCodex = !(sansCodex && connexion === "arrete") ? null : html`<main className="relative flex-1 flex flex-col items-center justify-center h-full bg-surface min-w-0 gap-4 px-8 text-center">
+      <h2 className="font-heading font-semibold text-[24px] tracking-tight">Il manque Codex CLI</h2>
+      <p className="text-[13.5px] text-mutedText max-w-md leading-relaxed">Ce chat pilote Codex CLI, le programme officiel d'OpenAI. Il n'est pas encore installé sur ce PC. Le chat peut l'installer pour toi, puis te demander de te connecter avec ton compte ChatGPT ou une clé API.</p>
+      <button type="button" onClick=${installerCodex} className="px-4 py-2 bg-cobalt hover:bg-cobalt-hover text-white text-[13.5px] font-medium rounded-custom">Installer Codex CLI</button>
+      ${erreur ? html`<p className="text-[12.5px] text-rose-600 max-w-md break-words">${erreur}</p>` : null}
+      <p className="text-[11.5px] text-mutedText max-w-md">Rien ne s'installe sans ton accord. Installation à la main : github.com/openai/codex</p></main>`;
     const avis = bandeau || (secours ? "Windows a réservé le port habituel du chat : il tourne sur un port de secours, tout fonctionne. « Réparer » lui rend son port pour de bon." : "");
     const reparation = connexion === "arrete" ? ["Relancer le moteur", "moteur"] : !bandeau && secours ? ["Réparer", "port"] : null;
     const [survol, setSurvol] = useState(false);
     const glisse = (ev) => { if ([...ev.dataTransfer.types].includes("Files")) { ev.preventDefault(); setSurvol(true); } };
+    if (ecranInstallation || ecranSansCodex) return ecranInstallation || ecranSansCodex; // apres tous les hooks
     return html`<main onDragOver=${glisse} onDragLeave=${(ev) => { if (!ev.currentTarget.contains(ev.relatedTarget)) setSurvol(false); }} onDrop=${(ev) => { ev.preventDefault(); setSurvol(false); deposer(ev.dataTransfer); }} className="relative flex-1 flex flex-col h-full bg-surface min-w-0 overflow-hidden">
       ${survol ? html`<div className="absolute inset-3 z-40 rounded-custom border-2 border-dashed border-cobalt bg-cobalt-light/80 flex items-center justify-center pointer-events-none"><span className="flex items-center gap-2 font-heading font-semibold text-cobalt text-[15px]"><${Icone} n="upload_file" c="text-[22px]" />Dépose tes fichiers et tes photos ici</span></div>` : null}
       <header className="h-12 border-b border-borderSubtle px-6 flex items-center justify-between flex-shrink-0 gap-4">

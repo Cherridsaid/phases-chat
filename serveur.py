@@ -424,6 +424,10 @@ async def demarrer_moteur():
 
 async def initialiser_moteur():
     try:
+        if not SANS_MOTEUR:
+            if not codex_present():  # la page propose alors de l'installer
+                raise RuntimeError("Codex CLI n'est pas installé sur ce PC.")
+            await asyncio.to_thread(maj_auto)
         await demarrer_moteur()
     except (OSError, RuntimeError) as erreur:
         detail = moteur.erreurs[-1] if moteur.erreurs else (str(erreur) or "Le moteur n’a pas répondu à temps.")
@@ -557,6 +561,11 @@ def lire_version(forcer: bool = False) -> dict:
     try:
         version = re.search(r"\b\d+\.\d+\.\d+\b", _commande("codex", "--version", attente=20))
         info["installee"] = version.group() if version else None
+        if methode_maj() == "winget":  # pas de date de publication connue par ce canal
+            fiche = _commande("winget", "show", "--id", "OpenAI.Codex", "-e", "--accept-source-agreements", "--disable-interactivity")
+            trouve = re.search(r"^Version\s*:\s*(\d+\.\d+\.\d+)\s*$", fiche, re.M)
+            info["derniere"] = trouve.group(1) if trouve else None
+            raise KeyError("pas de date")
         derniere = json.loads(_commande("npm", "view", "@openai/codex", "dist-tags.latest", "--json"))
         if isinstance(derniere, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", derniere):
             info["derniere"] = derniere
@@ -575,7 +584,8 @@ def lire_version(forcer: bool = False) -> dict:
 @app.get("/api/diagnostic", dependencies=[Depends(jeton_requis)])
 def diagnostic():
     return {"port": PORT, "port_prevu": PORT_PREVU, "secours": PORT != PORT_PREVU,
-            "moteur": moteur.vivant(), "relances": len(moteur.relances), "pannes": lire_pannes()}
+            "moteur": moteur.vivant(), "relances": len(moteur.relances), "pannes": lire_pannes(),
+            "codex": SANS_MOTEUR or codex_present(), "installateur": shutil.which("winget") is not None}
 
 
 @app.post("/api/reparer", dependencies=[Depends(jeton_requis)])
@@ -626,6 +636,119 @@ def ecrire_reglages_page(reglages: dict = Body(...)):
     return {"ok": True}
 
 
+# --- Codex CLI : detection, installation et mise a jour par l'installateur de Windows (winget).
+# Aucune de ces commandes ne recoit de donnee venant de la page.
+WINGET_CODEX = ("--id", "OpenAI.Codex", "-e", "--silent", "--accept-source-agreements",
+                "--accept-package-agreements", "--disable-interactivity")
+FICHIER_VERIF_MAJ = PROFIL.parent / "derniere-verification-maj"
+
+
+def rafraichir_path():
+    """Apres une installation, Windows connait le nouveau programme mais pas ce processus :
+    on relit le PATH enregistre, plus les dossiers ou Codex CLI s'installe d'habitude."""
+    dossiers = []
+    if sys.platform == "win32":
+        import winreg
+        for racine, cle in ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+                            (winreg.HKEY_CURRENT_USER, "Environment")):
+            try:
+                with winreg.OpenKey(racine, cle) as k:
+                    dossiers += os.path.expandvars(winreg.QueryValueEx(k, "Path")[0]).split(os.pathsep)
+            except OSError:
+                pass
+        local = os.environ.get("LOCALAPPDATA", "")
+        dossiers += [os.path.join(local, "Microsoft", "WinGet", "Links"), os.path.join(local, "Programs", "OpenAI", "Codex", "bin")]
+    actuels = os.environ.get("PATH", "").split(os.pathsep)
+    connus = {d.lower().rstrip("\\") for d in actuels}
+    ajouts = [d for d in dossiers if d and d.lower().rstrip("\\") not in connus and os.path.isdir(d)]
+    if ajouts:
+        os.environ["PATH"] = os.pathsep.join(actuels + list(dict.fromkeys(ajouts)))
+
+
+def codex_present() -> bool:
+    if os.environ.get("CHAT_CODEX_SANS_CODEX") == "1":  # essais : fait comme si Codex CLI manquait
+        return False
+    if shutil.which("codex") is None:
+        rafraichir_path()
+    return shutil.which("codex") is not None
+
+
+def methode_maj() -> str:
+    """« npm » si Codex CLI a ete installe par Node.js, sinon l'installateur de Windows."""
+    chemin = (shutil.which("codex") or "").lower()
+    return "npm" if (os.sep + "npm" + os.sep) in chemin and shutil.which("npm") else "winget"
+
+
+def installer_version(version: str):
+    if methode_maj() == "npm":
+        _commande("npm", "install", "-g", "@openai/codex@" + version, attente=600)
+    else:
+        _commande("winget", "upgrade", *WINGET_CODEX, attente=900)
+        rafraichir_path()
+
+
+def maj_auto_voulue() -> bool:
+    valeur = os.environ.get("CHAT_CODEX_MAJ_AUTO")
+    if valeur is None:
+        try:
+            valeur = json.loads((RACINE / "reglages.json").read_text(encoding="utf-8-sig")).get("maj_auto", True)
+        except (OSError, ValueError, AttributeError):
+            valeur = True
+    return str(valeur).lower() not in ("0", "false", "non")
+
+
+def maj_auto():
+    """Avant de demarrer le moteur (un programme qui tourne ne se remplace pas), au plus une
+    fois par jour : Codex CLI est mis a jour tout seul. Un echec ne bloque jamais le chat."""
+    try:
+        if not maj_auto_voulue() or time.time() - FICHIER_VERIF_MAJ.stat().st_mtime < 86400:
+            return
+    except OSError:
+        pass  # jamais verifie
+    try:
+        FICHIER_VERIF_MAJ.parent.mkdir(parents=True, exist_ok=True)
+        FICHIER_VERIF_MAJ.write_text(time.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
+        info = lire_version(True)
+        if not info["derniere"] or not info["installee"] or info["attente_heures"] > 0 or (info["delai_heures"] and info["age_heures"] is None):
+            return
+        if tuple(map(int, info["derniere"].split("."))) <= tuple(map(int, info["installee"].split("."))):
+            return
+        installer_version(info["derniere"])
+        _version["info"] = None
+        noter_panne("maj", f"Codex CLI mis à jour automatiquement : {info['installee']} → {info['derniere']}.", True)
+    except (OSError, subprocess.SubprocessError, HTTPException, ValueError) as erreur:
+        noter_panne("maj", f"La mise à jour automatique de Codex CLI a échoué : {erreur!r}"[:300], False)
+
+
+@app.post("/api/installer-codex", dependencies=[Depends(jeton_requis)])
+async def installer_codex():
+    """Installe Codex CLI par l'installateur de Windows, a la demande de la personne."""
+    if codex_present():
+        raise HTTPException(409, "Codex CLI est déjà installé.")
+    if _version["en_cours"] or moteur.initialisation:
+        raise HTTPException(409, "Attends la fin de l’opération en cours.")
+    if shutil.which("winget") is None:
+        raise HTTPException(503, "L'installateur de Windows (winget) est absent de ce PC. Installe Codex CLI à la main : https://github.com/openai/codex")
+    _version["en_cours"] = True
+    try:
+        try:
+            await asyncio.to_thread(_commande, "winget", "install", *WINGET_CODEX, attente=900)
+        except (OSError, subprocess.SubprocessError) as erreur:
+            noter_panne("codex", "L'installation de Codex CLI a échoué.", False)
+            raise HTTPException(502, "L'installation de Codex CLI a échoué. Vérifie la connexion à Internet, ou installe-le à la main : https://github.com/openai/codex") from erreur
+        if not codex_present():
+            noter_panne("codex", "Codex CLI installé, mais introuvable sans relancer le chat.", False)
+            raise HTTPException(502, "Codex CLI est installé. Ferme le chat et relance-le pour qu'il le trouve.")
+        noter_panne("codex", "Codex CLI installé depuis le chat.", True)
+        _version["info"] = None
+        moteur.relances = []
+        moteur.initialisation = True
+    finally:
+        _version["en_cours"] = False
+    await initialiser_moteur()
+    return {"moteur": moteur.vivant()}
+
+
 @app.get("/api/version", dependencies=[Depends(jeton_requis)])
 async def version():
     return await asyncio.to_thread(lire_version)
@@ -650,7 +773,7 @@ async def mise_a_jour():
             raise HTTPException(409, "Le moteur travaille encore.")
         await asyncio.to_thread(moteur.arreter)
         try:
-            await asyncio.to_thread(_commande, "npm", "install", "-g", "@openai/codex@" + info["derniere"], attente=600)
+            await asyncio.to_thread(installer_version, info["derniere"])
         finally:
             _version["info"] = None
             await demarrer_moteur()
