@@ -1,5 +1,7 @@
 # Phases-Chat
 
+![Phases-Chat : tes consignes dans une fenêtre](docs/banniere.png)
+
 tes consignes dans une fenêtre
 
 Fonctionne avec Codex CLI d'OpenAI.
@@ -8,11 +10,17 @@ Donne une consigne dans le chat, laisse Codex travailler dans le dossier choisi 
 
 **Ce projet n'a pas été réalisé par OpenAI.** C'est un projet libre et indépendant, fait pour aider ceux qui préfèrent donner une consigne dans une fenêtre plutôt que dans un terminal. Il n'est ni affilié à OpenAI, ni approuvé par OpenAI.
 
-> Version Windows en préparation pour la revue avant publication.
+> Première version, pour Windows.
+
+## En images
 
 ![Aperçu de Phases-Chat dans un atelier de démonstration](docs/apercu.png)
 
-*Aperçu avec un compte, un dossier et une conversation de démonstration fictifs.*
+*Une session : la consigne, le fichier créé, la commande lancée et sa sortie, dans le même fil. Compte, dossier et conversation de démonstration fictifs.*
+
+![Écran affiché quand Codex CLI n'est pas installé : Phases-Chat propose de l'installer](docs/ecran-installation.png)
+
+*Sur un PC sans Codex CLI, Phases-Chat le dit et propose de l'installer. Rien ne s'installe sans ton accord. Capture réelle.*
 
 ## Prérequis
 
