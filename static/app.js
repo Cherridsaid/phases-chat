@@ -1,4 +1,4 @@
-/* Fil Local : interface React sans compilation (React UMD + htm).
+/* Phases-Chat : interface React sans compilation (React UMD + htm).
    La page parle au pont local (serveur.py), qui parle au moteur `codex app-server`. */
 (() => {
   "use strict";
@@ -8,7 +8,7 @@
   const VIDE = Object.freeze([]);
 
   // ------------------------------------------------------------------ reglages
-  const CLE = "fil-local:v1";
+  const CLE = "phases-chat:v1";
   function lireReglages() {
     try {
       const valeurs = localStorage.getItem(CLE) ?? localStorage.getItem("chat-codex:v1");
@@ -739,7 +739,7 @@
         <div className="flex items-center gap-2.5 px-1.5 pt-1">
           <img src="/static/chat-local.png" alt="" className="w-6 h-6 rounded" />
           <span className="min-w-0">
-            <span className="block font-heading font-bold text-[15px] tracking-tight leading-tight">Fil Local</span>
+            <span className="block font-heading font-bold text-[15px] tracking-tight leading-tight">Phases-Chat</span>
             <span className="block text-[10.5px] text-mutedText leading-tight" title="Projet libre et indépendant, fait pour aider. Il n'est ni réalisé, ni approuvé par OpenAI.">tes consignes dans une fenêtre<br />Projet libre · non réalisé par OpenAI</span>
           </span>
         </div>

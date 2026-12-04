@@ -36,7 +36,7 @@ def pont_test(sans_moteur=True):
         service = uvicorn.Server(uvicorn.Config(serveur.app, log_level="warning"))
         with (patch.multiple(serveur, PORT=port, PORT_PREVU=port, SANS_MOTEUR=sans_moteur,
                              COFFRE=None, DOSSIER_IMAGES=Path(temp) / "images",
-                             FICHIER_PID=Path(temp) / "fil-local.pid",
+                             FICHIER_PID=Path(temp) / "phases-chat.pid",
                              FICHIER_PANNES=Path(temp) / "pannes.jsonl",
                              FICHIER_REGLAGES_PAGE=Path(temp) / "reglages-page.json"),
               patch.object(sys, "argv", [__file__, "--sans-navigateur"])):
@@ -101,7 +101,7 @@ def verifier_mise_a_jour(http, entetes):
         installee = derniere
         return ""
 
-    with (patch.dict(os.environ, FIL_LOCAL_DELAI_MAJ_HEURES="72"),
+    with (patch.dict(os.environ, PHASES_CHAT_DELAI_MAJ_HEURES="72"),
           patch.object(serveur, "_commande", side_effect=commande),
           patch.object(serveur, "methode_maj", return_value="npm"),
           patch.object(serveur, "SANS_MOTEUR", False),
@@ -141,7 +141,7 @@ def verifier_mise_a_jour(http, entetes):
 
 def verifier_relance(http):
     with tempfile.TemporaryDirectory() as autre:
-        marqueur = Path(autre) / "fil-local.pid"
+        marqueur = Path(autre) / "phases-chat.pid"
         with (patch.object(serveur, "FICHIER_PID", marqueur),
               patch.object(subprocess, "run") as processus):
             assert serveur.relancer_instance() is None, "le port seul ne désigne pas cette copie"
@@ -229,14 +229,14 @@ def verifier_installation_codex(http, entetes):
     info = {"installee": "1.0.0", "derniere": "1.1.0", "age_heures": None, "delai_heures": 0, "attente_heures": 0}
     with tempfile.TemporaryDirectory() as temp:
         with (patch.object(serveur, "FICHIER_VERIF_MAJ", Path(temp) / "verif"),
-              patch.dict(os.environ, FIL_LOCAL_MAJ_AUTO="1"),
+              patch.dict(os.environ, PHASES_CHAT_MAJ_AUTO="1"),
               patch.object(serveur, "MOTEUR_PRIVE", None),
               patch.object(serveur, "lire_version", return_value=info),
               patch.object(serveur, "installer_version", side_effect=faites.append)):
             serveur.maj_auto()
             serveur.maj_auto()
             assert faites == ["1.1.0"], f"une seule mise à jour par jour : {faites}"
-            with patch.dict(os.environ, FIL_LOCAL_MAJ_AUTO="0"):
+            with patch.dict(os.environ, PHASES_CHAT_MAJ_AUTO="0"):
                 (Path(temp) / "verif").unlink()
                 serveur.maj_auto()
             assert faites == ["1.1.0"], "mise à jour automatique coupée : rien ne s'installe"
@@ -257,11 +257,11 @@ def verifier_pannes():
     """Chaque panne est provoquée exprès : le chat doit s'en sortir seul ou le dire."""
     ici = Path(serveur.__file__).resolve().parent
     with tempfile.TemporaryDirectory() as profil:
-        env = {**os.environ, "FIL_LOCAL_SANS_MOTEUR": "1", "LOCALAPPDATA": profil, "PYTHONIOENCODING": "utf-8"}
+        env = {**os.environ, "PHASES_CHAT_SANS_MOTEUR": "1", "LOCALAPPDATA": profil, "PYTHONIOENCODING": "utf-8"}
         ancien = Path(profil) / "ChatCodex"
         ancien.mkdir()
         (ancien / "reglages-page.json").write_text('{"dernierFil":"fil-conserve"}', encoding="utf-8")
-        env.pop("FIL_LOCAL_PORT", None)
+        env.pop("PHASES_CHAT_PORT", None)
         lancer = [sys.executable, "serveur.py", "--sans-navigateur"]
         # 1. Port refusé et personne n'y répond : démarrage sur le port de secours.
         with socket.socket() as bloque:
@@ -271,7 +271,7 @@ def verifier_pannes():
             with socket.socket() as libre:
                 libre.bind(("127.0.0.1", 0))
                 secours = libre.getsockname()[1]
-            srv = subprocess.Popen(lancer, cwd=ici, env={**env, "CHAT_CODEX_PORT": str(refuse), "FIL_LOCAL_SECOURS": str(secours)})
+            srv = subprocess.Popen(lancer, cwd=ici, env={**env, "CHAT_CODEX_PORT": str(refuse), "PHASES_CHAT_SECOURS": str(secours)})
             try:
                 assert attendre_port(secours), "port refusé : le chat doit démarrer sur le port de secours"
                 base = f"http://127.0.0.1:{secours}"
@@ -284,9 +284,9 @@ def verifier_pannes():
             finally:
                 srv.terminate()
                 srv.wait(timeout=10)
-                (ici / f"fil-local-{secours}.pid").unlink(missing_ok=True)
+                (ici / f"phases-chat-{secours}.pid").unlink(missing_ok=True)
             # 2. Aucun port de secours permis : arrêt avec un message clair, jamais une fenêtre vide.
-            r = subprocess.run(lancer, cwd=ici, env={**env, "FIL_LOCAL_PORT": str(refuse)}, capture_output=True, text=True, encoding="utf-8", timeout=30)
+            r = subprocess.run(lancer, cwd=ici, env={**env, "PHASES_CHAT_PORT": str(refuse)}, capture_output=True, text=True, encoding="utf-8", timeout=30)
             assert r.returncode == 1 and "a réservé le port" in r.stdout, "port refusé sans secours : message clair attendu"
         # 3. Module Python manquant : message clair.
         faux = Path(profil) / "faux-modules"
@@ -294,7 +294,7 @@ def verifier_pannes():
         (faux / "uvicorn.py").write_text('raise ImportError("absent", name="uvicorn")\n', encoding="utf-8")
         r = subprocess.run(lancer, cwd=ici, env={**env, "PYTHONPATH": str(faux)}, capture_output=True, text=True, encoding="utf-8", timeout=30)
         assert r.returncode == 1 and "il manque un module Python (uvicorn)" in r.stdout, "module manquant : message clair attendu"
-        codes = [json.loads(ligne)["code"] for ligne in (Path(profil) / "FilLocal" / "pannes.jsonl").read_text(encoding="utf-8").splitlines()]
+        codes = [json.loads(ligne)["code"] for ligne in (Path(profil) / "PhasesChat" / "pannes.jsonl").read_text(encoding="utf-8").splitlines()]
         assert {"port", "module"} <= set(codes), f"le journal doit garder chaque panne : {codes}"
 
         # 4. Moteur qui tombe : relancé tout seul, trois fois au plus, jamais après un arrêt voulu.
@@ -323,16 +323,16 @@ def verifier_pannes():
 
 def verifier_renommage():
     with patch.dict(os.environ, CHAT_CODEX_MAJ_AUTO="0"):
-        os.environ.pop("FIL_LOCAL_MAJ_AUTO", None)
+        os.environ.pop("PHASES_CHAT_MAJ_AUTO", None)
         assert not serveur.maj_auto_voulue()
-        os.environ["FIL_LOCAL_MAJ_AUTO"] = "1"
+        os.environ["PHASES_CHAT_MAJ_AUTO"] = "1"
         assert serveur.maj_auto_voulue()
-        os.environ["FIL_LOCAL_MAJ_AUTO"] = ""
+        os.environ["PHASES_CHAT_MAJ_AUTO"] = ""
         assert serveur.reglage("MAJ_AUTO") == ""
 
     with tempfile.TemporaryDirectory() as temp:
         local = Path(temp)
-        ancien, nouveau = local / "ChatCodex", local / "FilLocal"
+        ancien, nouveau = local / "ChatCodex", local / "PhasesChat"
         assert serveur.dossier_donnees(local) == nouveau
         (ancien / "fenetre").mkdir(parents=True)
         fichiers = {"fenetre/Preferences": b'{"profil":"test"}',
@@ -366,7 +366,7 @@ def main():
 
         code, page = http("/")
         jeton = re.search(r'name="jeton" content="([^"]+)"', page.decode()).group(1)
-        assert serveur.TITRE_FENETRE == "Fil Local" and "<title>Fil Local</title>" in page.decode()
+        assert serveur.TITRE_FENETRE == "Phases-Chat" and "<title>Phases-Chat</title>" in page.decode()
         J = {"X-Jeton": jeton}
         url_ws = base.replace("http://", "ws://") + "/ws"
 

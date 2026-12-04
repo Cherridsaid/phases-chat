@@ -1,5 +1,5 @@
 @echo off
-title Fil Local
+title Phases-Chat
 setlocal
 cd /d "%~dp0" || goto erreur
 
@@ -12,7 +12,7 @@ if not defined PY python -c "import sys; raise SystemExit(sys.version_info < (3,
 if defined PY goto creer_environnement
 
 echo.
-echo  Python n'est pas installe sur ce PC. Fil Local en a besoin pour fonctionner.
+echo  Python n'est pas installe sur ce PC. Phases-Chat en a besoin pour fonctionner.
 echo  Windows peut l'installer maintenant : Python 3.12, edite par la Python Software Foundation.
 echo.
 choice /c ON /n /m "  Installer Python maintenant ? (O = oui, N = non) "
@@ -29,7 +29,7 @@ if errorlevel 1 goto erreur
 :environnement_pret
 ".venv\Scripts\python.exe" -c "import fastapi, uvicorn, websockets" >nul 2>&1
 if errorlevel 1 (
-  echo Installation des dependances de Fil Local...
+  echo Installation des dependances de Phases-Chat...
   ".venv\Scripts\python.exe" -B installer_dependances.py
   if errorlevel 1 goto erreur_dependances
 )
@@ -44,7 +44,7 @@ exit /b %errorlevel%
 
 :python_refuse
 echo.
-echo  Python n'a pas ete installe. Fil Local ne peut pas demarrer sans lui.
+echo  Python n'a pas ete installe. Phases-Chat ne peut pas demarrer sans lui.
 pause
 exit /b 1
 
@@ -61,6 +61,6 @@ pause
 exit /b 1
 
 :erreur
-echo Impossible de preparer l'environnement Python de Fil Local.
+echo Impossible de preparer l'environnement Python de Phases-Chat.
 pause
 exit /b 1

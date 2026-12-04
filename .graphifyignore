@@ -1,5 +1,5 @@
 static/vendor/
 __pycache__/
-fil-local.log
+phases-chat.log
 chat-codex.log
 .swarm/
