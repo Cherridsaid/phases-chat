@@ -1,6 +1,6 @@
-"""Pupitre, un chat local pour Codex CLI : pont entre la page web et le moteur `codex app-server`.
+"""Fil Local : pont entre la page web et le moteur `codex app-server`.
 
-Lancer : double-clic sur Lancer-Pupitre.bat (ou `python serveur.py`).
+Lancer : double-clic sur Lancer-Fil-Local.bat (ou `python serveur.py`).
 La page s'ouvre sur http://127.0.0.1:8420 et n'est joignable que depuis ce PC.
 
 Securite (ce pont pilote un agent qui peut lancer des commandes) :
@@ -36,12 +36,12 @@ from pathlib import Path
 
 
 def reglage(nom: str, defaut=None):
-    valeur = os.environ.get("PUPITRE_" + nom)
+    valeur = os.environ.get("FIL_LOCAL_" + nom)
     return valeur if valeur is not None else os.environ.get("CHAT_CODEX_" + nom, defaut)
 
 
 def dossier_donnees(local: Path) -> Path:
-    ancien, nouveau = local / "ChatCodex", local / "Pupitre"
+    ancien, nouveau = local / "ChatCodex", local / "FilLocal"
     try:
         if nouveau.is_dir() or not ancien.is_dir():
             return nouveau
@@ -50,12 +50,12 @@ def dossier_donnees(local: Path) -> Path:
     except OSError as erreur:
         if os.path.isdir(nouveau):  # un autre lancement vient de terminer la reprise
             return nouveau
-        texte = (f"Pupitre continue avec l’ancien dossier de données : {ancien}."
+        texte = (f"Fil Local continue avec l’ancien dossier de données : {ancien}."
                  f"\nLe changement de nom a échoué : {erreur}")
         print(texte, file=sys.stderr)
         if sys.platform == "win32" and "--sans-navigateur" not in sys.argv:
             import ctypes
-            ctypes.windll.user32.MessageBoxW(None, texte, "Pupitre", 0x30)
+            ctypes.windll.user32.MessageBoxW(None, texte, "Fil Local", 0x30)
         return ancien
     return nouveau
 
@@ -66,8 +66,8 @@ try:
     import uvicorn
     from fastapi import Body, Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 except ImportError as manque:  # lance sans fenetre noire : le manque doit quand meme se voir
-    texte = (f"Pupitre ne peut pas démarrer : il manque un module Python ({manque.name}).\n\n"
-             "À faire une fois, dans un terminal :  relance Lancer-Pupitre.bat, qui réinstalle les modules")
+    texte = (f"Fil Local ne peut pas démarrer : il manque un module Python ({manque.name}).\n\n"
+             "À faire une fois, dans un terminal :  relance Lancer-Fil-Local.bat, qui réinstalle les modules")
     print(texte)
     try:
         DONNEES.mkdir(parents=True, exist_ok=True)
@@ -78,7 +78,7 @@ except ImportError as manque:  # lance sans fenetre noire : le manque doit quand
         pass
     if sys.platform == "win32" and "--sans-navigateur" not in sys.argv:
         import ctypes
-        ctypes.windll.user32.MessageBoxW(None, texte, "Pupitre", 0x30)
+        ctypes.windll.user32.MessageBoxW(None, texte, "Fil Local", 0x30)
     sys.exit(1)
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
@@ -95,8 +95,8 @@ def origines() -> set:  # calculees a la demande : le port peut etre un port de 
     return {f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"}
 GRAPHIFY = shutil.which("graphify") or next(
     (str(p) for p in (Path.home() / ".local" / "bin").glob("graphify*") if p.is_file()), None)
-DOSSIER_IMAGES = Path(tempfile.gettempdir()) / "pupitre-images"
-DOSSIER_FICHIERS = Path(tempfile.gettempdir()) / "pupitre-fichiers"
+DOSSIER_IMAGES = Path(tempfile.gettempdir()) / "fil-local-images"
+DOSSIER_FICHIERS = Path(tempfile.gettempdir()) / "fil-local-fichiers"
 MAX_IMAGE = 15 * 1024 * 1024
 MAX_FICHIER = 25 * 1024 * 1024
 # Fenetre d'application : Edge ou Chrome en mode « app », avec un profil a part
@@ -156,7 +156,7 @@ SERVEUR = None  # uvicorn.Server, pose dans le lancement
 JOURNAL = logging.getLogger("uvicorn.error")
 
 if sys.stdout is None:  # lance sans console (pythonw) : le journal va dans un fichier
-    sys.stdout = sys.stderr = open(RACINE / "pupitre.log", "a", encoding="utf-8", buffering=1)
+    sys.stdout = sys.stderr = open(RACINE / "fil-local.log", "a", encoding="utf-8", buffering=1)
 
 # Seules methodes que la page a le droit d'envoyer au moteur.
 METHODES = {
@@ -368,7 +368,7 @@ class Moteur:
 moteur = Moteur()
 
 
-TITRE_FENETRE = "Pupitre — un chat local pour Codex CLI"  # le titre de la page, tel que Windows le lit sur la fenetre
+TITRE_FENETRE = "Fil Local"  # le titre de la page, tel que Windows le lit sur la fenetre
 
 
 def marquer_fenetre(attente=30):
@@ -412,7 +412,7 @@ def marquer_fenetre(attente=30):
     relance = f'"{sans_console if sans_console.is_file() else python}" "{RACINE / "serveur.py"}"'
     # Relance, icone, nom, puis identite en dernier (c'est elle qui regroupe).
     icone = next((f for f in (RACINE / "codex.ico", RACINE / "static" / "favicon.ico") if f.is_file()), None)
-    valeurs = [(2, relance)] + ([(3, f"{icone},0")] if icone else []) + [(4, "Pupitre"), (5, "Pupitre.Local")]
+    valeurs = [(2, relance)] + ([(3, f"{icone},0")] if icone else []) + [(4, "Fil Local"), (5, "FilLocal.Local")]
     try:
         fin = time.monotonic() + attente
         while not trouvees and time.monotonic() < fin:
@@ -452,7 +452,7 @@ async def demarrer_moteur():
         try:
             moteur.demarrer(asyncio.get_running_loop())
             rep = await moteur.appeler("initialize", {
-                "clientInfo": {"name": "pupitre", "title": "Pupitre", "version": "0.1.0"},
+                "clientInfo": {"name": "fil-local", "title": "Fil Local", "version": "0.1.0"},
                 "capabilities": {"experimentalApi": True}})  # requis pour l'outil « prochaine etape »
             if "result" not in rep:
                 raise RuntimeError("Échec de l’initialisation du moteur Codex.")
@@ -1127,7 +1127,7 @@ async def pont(ws: WebSocket):
 app.mount("/static", StaticFiles(directory=RACINE / "static"), name="static")
 
 
-FICHIER_PID = RACINE / ("pupitre.pid" if PORT == 8420 else f"pupitre-{PORT}.pid")
+FICHIER_PID = RACINE / ("fil-local.pid" if PORT == 8420 else f"fil-local-{PORT}.pid")
 INSTANCE = secrets.token_hex(32)
 SOURCES = [Path(__file__), RACINE / "static" / "app.js", RACINE / "static" / "index.html", RACINE / "static" / "style.css"]
 
@@ -1183,11 +1183,11 @@ def alerter(texte: str, code="demarrage", reparer_port=False):
         import ctypes
         outil = RACINE / "Reserver-le-port.bat"
         if reparer_port and outil.is_file():
-            oui = ctypes.windll.user32.MessageBoxW(None, texte + "\n\nRéserver le port maintenant ?", "Pupitre", 0x34) == 6
+            oui = ctypes.windll.user32.MessageBoxW(None, texte + "\n\nRéserver le port maintenant ?", "Fil Local", 0x34) == 6
             if oui:
                 os.startfile(outil)
         else:
-            ctypes.windll.user32.MessageBoxW(None, texte, "Pupitre", 0x30)
+            ctypes.windll.user32.MessageBoxW(None, texte, "Fil Local", 0x30)
 
 
 PORTS_SECOURS = (18420, 28420, 38420)  # eloignes les uns des autres : Windows reserve par blocs de 100
@@ -1201,7 +1201,7 @@ SECOURS_PERMIS = not PORT_IMPOSE or bool(secours_configures)
 def changer_port(port: int):
     global PORT, FICHIER_PID
     PORT = port
-    FICHIER_PID = RACINE / ("pupitre.pid" if PORT == 8420 else f"pupitre-{PORT}.pid")
+    FICHIER_PID = RACINE / ("fil-local.pid" if PORT == 8420 else f"fil-local-{PORT}.pid")
 
 
 def relancer_instance() -> bool | None:
@@ -1253,7 +1253,7 @@ def lancer():
                     raise RuntimeError(message_port_reserve())
             if not lie:
                 if remplacer is None:
-                    raise RuntimeError(f"Le port {PORT} est occupé. Choisis un autre PUPITRE_PORT.")
+                    raise RuntimeError(f"Le port {PORT} est occupé. Choisis un autre FIL_LOCAL_PORT.")
                 if not remplacer:
                     if "--sans-navigateur" not in sys.argv:
                         ouvrir_fenetre()
@@ -1271,7 +1271,7 @@ def lancer():
                     raise RuntimeError("Le port est encore occupé après la demande de relance.")
         marqueur = json.dumps({"pid": os.getpid(), "instance": INSTANCE})
         FICHIER_PID.write_text(marqueur, encoding="utf-8")
-        print(f"Pupitre : http://{HOTE}:{PORT}  (ferme la fenêtre du chat pour arrêter)")
+        print(f"Fil Local : http://{HOTE}:{PORT}  (ferme la fenêtre du chat pour arrêter)")
         try:
             SERVEUR = uvicorn.Server(uvicorn.Config(app, host=HOTE, port=PORT, log_level="warning"))
             # Le lanceur garde le port réservé jusqu'au retrait de son propre marqueur.

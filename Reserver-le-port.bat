@@ -1,5 +1,5 @@
 @echo off
-title Pupitre - Reservation du port
+title Fil Local - Reservation du port
 rem Reserve le port du chat (8420) aupres de Windows, une fois pour toutes.
 rem Sans cela, Windows peut le donner a Docker ou WSL au demarrage du PC, et le chat
 rem ne peut plus s'ouvrir. Demande les droits d'administrateur.
@@ -11,7 +11,7 @@ if errorlevel 1 (
 )
 
 echo.
-echo  Reservation du port 8420 pour Pupitre.
+echo  Reservation du port 8420 pour Fil Local.
 echo  Le partage reseau de Windows (Docker, WSL) est coupe quelques secondes.
 echo.
 set JOURNAL="%~dp0reserver-port.log"

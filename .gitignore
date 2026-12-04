@@ -19,7 +19,7 @@ auth.json
 /.claude-flow/
 /.swarm/
 /_notes-de-claude/
-/pupitre*.pid
+/fil-local*.pid
 /chat-codex*.pid
 /graphify-out/
 /vault/

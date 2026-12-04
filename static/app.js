@@ -1,4 +1,4 @@
-/* Pupitre : interface React sans compilation (React UMD + htm).
+/* Fil Local : interface React sans compilation (React UMD + htm).
    La page parle au pont local (serveur.py), qui parle au moteur `codex app-server`. */
 (() => {
   "use strict";
@@ -8,7 +8,7 @@
   const VIDE = Object.freeze([]);
 
   // ------------------------------------------------------------------ reglages
-  const CLE = "pupitre:v1";
+  const CLE = "fil-local:v1";
   function lireReglages() {
     try {
       const valeurs = localStorage.getItem(CLE) ?? localStorage.getItem("chat-codex:v1");
@@ -739,8 +739,8 @@
         <div className="flex items-center gap-2.5 px-1.5 pt-1">
           <img src="/static/chat-local.png" alt="" className="w-6 h-6 rounded" />
           <span className="min-w-0">
-            <span className="block font-heading font-bold text-[15px] tracking-tight leading-tight">Pupitre</span>
-            <span className="block text-[10.5px] text-mutedText leading-tight" title="Projet libre et indépendant, fait pour aider. Il n'est ni réalisé, ni approuvé par OpenAI.">un chat local pour Codex CLI<br />Projet libre · non réalisé par OpenAI</span>
+            <span className="block font-heading font-bold text-[15px] tracking-tight leading-tight">Fil Local</span>
+            <span className="block text-[10.5px] text-mutedText leading-tight" title="Projet libre et indépendant, fait pour aider. Il n'est ni réalisé, ni approuvé par OpenAI.">tes consignes dans une fenêtre<br />Projet libre · non réalisé par OpenAI</span>
           </span>
         </div>
         <button type="button" onClick=${() => ouvrirFil(null)} className="w-full flex items-center gap-2 px-3 py-2 bg-cobalt hover:bg-cobalt-hover text-white text-[13px] font-medium rounded-custom transition-colors"><${Icone} n="add" c="text-[17px]" />Nouvelle session</button>
