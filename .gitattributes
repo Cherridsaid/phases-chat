@@ -1,0 +1,4 @@
+# Les fichiers de commandes Windows doivent garder des fins de ligne CRLF,
+# y compris dans le ZIP telecharge depuis GitHub.
+*.bat text eol=crlf
+*.cmd text eol=crlf
