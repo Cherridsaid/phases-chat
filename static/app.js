@@ -738,7 +738,10 @@
       <div className="p-3.5 flex flex-col gap-3.5">
         <div className="flex items-center gap-2.5 px-1.5 pt-1">
           <img src="/static/chat-local.png" alt="" className="w-6 h-6 rounded" />
-          <span className="min-w-0"><span className="block font-heading font-bold text-[15px] tracking-tight leading-tight">Pupitre</span><span className="block text-[10.5px] text-mutedText leading-tight" title="Projet libre et indépendant, fait pour aider. Il n'est ni réalisé, ni approuvé par OpenAI.">un chat local pour Codex CLI</span></span>
+          <span className="min-w-0">
+            <span className="block font-heading font-bold text-[15px] tracking-tight leading-tight">Pupitre</span>
+            <span className="block text-[10.5px] text-mutedText leading-tight" title="Projet libre et indépendant, fait pour aider. Il n'est ni réalisé, ni approuvé par OpenAI.">un chat local pour Codex CLI<br />Projet libre · non réalisé par OpenAI</span>
+          </span>
         </div>
         <button type="button" onClick=${() => ouvrirFil(null)} className="w-full flex items-center gap-2 px-3 py-2 bg-cobalt hover:bg-cobalt-hover text-white text-[13px] font-medium rounded-custom transition-colors"><${Icone} n="add" c="text-[17px]" />Nouvelle session</button>
         <label className="flex items-center gap-2 px-3 py-2 bg-app text-mutedText text-[13px] rounded-custom border border-borderSubtle/60 focus-within:border-cobalt">
