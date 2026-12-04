@@ -118,7 +118,7 @@ Phases-Chat s'appuie sur le travail d'autres projets libres. Merci à leurs aute
 
 | Composant | Version | Auteurs | Licence |
 | --- | --- | --- | --- |
-| [React](https://github.com/facebook/react) et React DOM | 18.3.1 | Facebook, Inc. et ses affiliés | [MIT](static/vendor/LICENSE-react.txt) |
+| [React](https://github.com/react/react) et React DOM | 18.3.1 | Facebook, Inc. et ses affiliés | [MIT](static/vendor/LICENSE-react.txt) |
 | [Tailwind CSS](https://github.com/tailwindlabs/tailwindcss) | 3.4.17 | Tailwind Labs, Inc. | [MIT](static/vendor/LICENSE-tailwindcss.txt) |
 | [HTM](https://github.com/developit/htm) | non indiquée dans le fichier | projet developit/htm | [Apache 2.0](static/vendor/LICENSE-htm.txt) |
 
@@ -127,7 +127,7 @@ Phases-Chat s'appuie sur le travail d'autres projets libres. Merci à leurs aute
 | Composant | Version | Auteurs | Licence |
 | --- | --- | --- | --- |
 | [FastAPI](https://github.com/fastapi/fastapi) | 0.141.1 | Sebastián Ramírez | MIT |
-| [Uvicorn](https://github.com/encode/uvicorn) | 0.32.1 | Tom Christie, Marcelo Trylesinski | BSD 3 clauses |
+| [Uvicorn](https://github.com/Kludex/uvicorn) | 0.32.1 | Tom Christie, Marcelo Trylesinski | BSD 3 clauses |
 | [websockets](https://github.com/python-websockets/websockets) | 16.0 | Aymeric Augustin | BSD 3 clauses |
 | [faster-whisper](https://github.com/SYSTRAN/faster-whisper), facultatif, pour la dictée | 1.1.1 | SYSTRAN | MIT |
 
