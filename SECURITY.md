@@ -1,4 +1,4 @@
-# Signaler un problème de sécurité
+# Signaler un problème de sécurité dans Pupitre
 
 Si une commande s'exécute sans l'accord prévu par le mode choisi, ou si le chat donne accès à des fichiers depuis un autre site, contacte le mainteneur en privé. Sur GitHub, utilise **Security → Report a vulnerability** lorsque cette option est disponible.
 

@@ -1,4 +1,5 @@
 static/vendor/
 __pycache__/
+pupitre.log
 chat-codex.log
 .swarm/

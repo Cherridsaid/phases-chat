@@ -1,4 +1,5 @@
 @echo off
+title Pupitre
 setlocal
 cd /d "%~dp0" || goto erreur
 
@@ -11,7 +12,7 @@ if not defined PY python -c "import sys; raise SystemExit(sys.version_info < (3,
 if defined PY goto creer_environnement
 
 echo.
-echo  Python n'est pas installe sur ce PC. Chat pour Codex en a besoin pour fonctionner.
+echo  Python n'est pas installe sur ce PC. Pupitre en a besoin pour fonctionner.
 echo  Windows peut l'installer maintenant : Python 3.12, edite par la Python Software Foundation.
 echo.
 choice /c ON /n /m "  Installer Python maintenant ? (O = oui, N = non) "
@@ -28,7 +29,7 @@ if errorlevel 1 goto erreur
 :environnement_pret
 ".venv\Scripts\python.exe" -c "import fastapi, uvicorn, websockets" >nul 2>&1
 if errorlevel 1 (
-  echo Installation des dependances de Chat pour Codex...
+  echo Installation des dependances de Pupitre...
   ".venv\Scripts\python.exe" -B installer_dependances.py
   if errorlevel 1 goto erreur_dependances
 )
@@ -43,7 +44,7 @@ exit /b %errorlevel%
 
 :python_refuse
 echo.
-echo  Python n'a pas ete installe. Chat pour Codex ne peut pas demarrer sans lui.
+echo  Python n'a pas ete installe. Pupitre ne peut pas demarrer sans lui.
 pause
 exit /b 1
 
@@ -60,6 +61,6 @@ pause
 exit /b 1
 
 :erreur
-echo Impossible de preparer l'environnement Python de Chat pour Codex.
+echo Impossible de preparer l'environnement Python de Pupitre.
 pause
 exit /b 1

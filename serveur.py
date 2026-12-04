@@ -1,6 +1,6 @@
-"""Chat local pour Codex : pont entre la page web et le moteur `codex app-server`.
+"""Pupitre, un chat local pour Codex CLI : pont entre la page web et le moteur `codex app-server`.
 
-Lancer : double-clic sur Lancer-Chat-Codex.bat (ou `python serveur.py`).
+Lancer : double-clic sur Lancer-Pupitre.bat (ou `python serveur.py`).
 La page s'ouvre sur http://127.0.0.1:8420 et n'est joignable que depuis ce PC.
 
 Securite (ce pont pilote un agent qui peut lancer des commandes) :
@@ -34,54 +34,81 @@ from datetime import datetime
 from http.client import HTTPConnection, HTTPException as ErreurHTTP
 from pathlib import Path
 
+
+def reglage(nom: str, defaut=None):
+    valeur = os.environ.get("PUPITRE_" + nom)
+    return valeur if valeur is not None else os.environ.get("CHAT_CODEX_" + nom, defaut)
+
+
+def dossier_donnees(local: Path) -> Path:
+    ancien, nouveau = local / "ChatCodex", local / "Pupitre"
+    try:
+        if nouveau.is_dir() or not ancien.is_dir():
+            return nouveau
+        # Même volume : Windows renomme tout le dossier ou le laisse intact.
+        ancien.rename(nouveau)
+    except OSError as erreur:
+        if os.path.isdir(nouveau):  # un autre lancement vient de terminer la reprise
+            return nouveau
+        texte = (f"Pupitre continue avec l’ancien dossier de données : {ancien}."
+                 f"\nLe changement de nom a échoué : {erreur}")
+        print(texte, file=sys.stderr)
+        if sys.platform == "win32" and "--sans-navigateur" not in sys.argv:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, texte, "Pupitre", 0x30)
+        return ancien
+    return nouveau
+
+
+DONNEES = dossier_donnees(Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())))
+
 try:
     import uvicorn
     from fastapi import Body, Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 except ImportError as manque:  # lance sans fenetre noire : le manque doit quand meme se voir
-    texte = (f"Chat pour Codex ne peut pas démarrer : il manque un module Python ({manque.name}).\n\n"
-             "À faire une fois, dans un terminal :  relance Lancer-Chat-Codex.bat, qui réinstalle les modules")
+    texte = (f"Pupitre ne peut pas démarrer : il manque un module Python ({manque.name}).\n\n"
+             "À faire une fois, dans un terminal :  relance Lancer-Pupitre.bat, qui réinstalle les modules")
     print(texte)
     try:
-        dossier = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / "ChatCodex"
-        dossier.mkdir(parents=True, exist_ok=True)
-        with (dossier / "pannes.jsonl").open("a", encoding="utf-8") as journal:
+        DONNEES.mkdir(parents=True, exist_ok=True)
+        with (DONNEES / "pannes.jsonl").open("a", encoding="utf-8") as journal:
             journal.write(json.dumps({"quand": time.strftime("%Y-%m-%d %H:%M:%S"), "code": "module",
                                       "texte": texte.splitlines()[0], "repare": False}, ensure_ascii=False) + "\n")
     except OSError:
         pass
     if sys.platform == "win32" and "--sans-navigateur" not in sys.argv:
         import ctypes
-        ctypes.windll.user32.MessageBoxW(None, texte, "Chat pour Codex", 0x30)
+        ctypes.windll.user32.MessageBoxW(None, texte, "Pupitre", 0x30)
     sys.exit(1)
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 HOTE = "127.0.0.1"
-PORT = int(os.environ.get("CHAT_CODEX_PORT", "8420"))
+PORT = int(reglage("PORT", "8420"))
 RACINE = Path(__file__).resolve().parent
-COFFRE_CONFIGURE = os.environ.get("CHAT_CODEX_COFFRE")
+COFFRE_CONFIGURE = reglage("COFFRE")
 COFFRE = Path(COFFRE_CONFIGURE).expanduser() if COFFRE_CONFIGURE else None
-SANS_MOTEUR = os.environ.get("CHAT_CODEX_SANS_MOTEUR") == "1"  # pour les tests
+SANS_MOTEUR = reglage("SANS_MOTEUR") == "1"  # pour les tests
 JETON = secrets.token_urlsafe(32)
 def origines() -> set:  # calculees a la demande : le port peut etre un port de secours
     return {f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"}
 GRAPHIFY = shutil.which("graphify") or next(
     (str(p) for p in (Path.home() / ".local" / "bin").glob("graphify*") if p.is_file()), None)
-DOSSIER_IMAGES = Path(tempfile.gettempdir()) / "chat-codex-images"
-DOSSIER_FICHIERS = Path(tempfile.gettempdir()) / "chat-codex-fichiers"
+DOSSIER_IMAGES = Path(tempfile.gettempdir()) / "pupitre-images"
+DOSSIER_FICHIERS = Path(tempfile.gettempdir()) / "pupitre-fichiers"
 MAX_IMAGE = 15 * 1024 * 1024
 MAX_FICHIER = 25 * 1024 * 1024
 # Fenetre d'application : Edge ou Chrome en mode « app », avec un profil a part
 # (pas d'extensions, et le processus vit tant que la fenetre est ouverte).
-PROFIL = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / "ChatCodex" / "fenetre"
+PROFIL = DONNEES / "fenetre"
 
 
 def moteur_prive() -> Path | None:
     """La copie du moteur Codex livree avec le chat (dossier « codex » a cote du dossier du
     chat). Elle est lancee par son chemin complet, jamais par son nom : le chat maitrise la
     version qu'il lance et ne touche pas a un Codex que la personne aurait deja."""
-    voulu = os.environ.get("CHAT_CODEX_MOTEUR")
+    voulu = reglage("MOTEUR")
     for chemin in ((Path(voulu),) if voulu else ()) + (RACINE.parent / "codex" / "bin" / "codex-app-server.exe",):
         if chemin.is_file():
             return chemin.resolve()
@@ -129,7 +156,7 @@ SERVEUR = None  # uvicorn.Server, pose dans le lancement
 JOURNAL = logging.getLogger("uvicorn.error")
 
 if sys.stdout is None:  # lance sans console (pythonw) : le journal va dans un fichier
-    sys.stdout = sys.stderr = open(RACINE / "chat-codex.log", "a", encoding="utf-8", buffering=1)
+    sys.stdout = sys.stderr = open(RACINE / "pupitre.log", "a", encoding="utf-8", buffering=1)
 
 # Seules methodes que la page a le droit d'envoyer au moteur.
 METHODES = {
@@ -341,7 +368,7 @@ class Moteur:
 moteur = Moteur()
 
 
-TITRE_FENETRE = "Chat pour Codex"  # le titre de la page, tel que Windows le lit sur la fenetre
+TITRE_FENETRE = "Pupitre — un chat local pour Codex CLI"  # le titre de la page, tel que Windows le lit sur la fenetre
 
 
 def marquer_fenetre(attente=30):
@@ -385,7 +412,7 @@ def marquer_fenetre(attente=30):
     relance = f'"{sans_console if sans_console.is_file() else python}" "{RACINE / "serveur.py"}"'
     # Relance, icone, nom, puis identite en dernier (c'est elle qui regroupe).
     icone = next((f for f in (RACINE / "codex.ico", RACINE / "static" / "favicon.ico") if f.is_file()), None)
-    valeurs = [(2, relance)] + ([(3, f"{icone},0")] if icone else []) + [(4, TITRE_FENETRE), (5, "ChatPourCodex.Local")]
+    valeurs = [(2, relance)] + ([(3, f"{icone},0")] if icone else []) + [(4, "Pupitre"), (5, "Pupitre.Local")]
     try:
         fin = time.monotonic() + attente
         while not trouvees and time.monotonic() < fin:
@@ -425,7 +452,7 @@ async def demarrer_moteur():
         try:
             moteur.demarrer(asyncio.get_running_loop())
             rep = await moteur.appeler("initialize", {
-                "clientInfo": {"name": "chat_local_codex", "title": "Chat local Codex", "version": "0.1.0"},
+                "clientInfo": {"name": "pupitre", "title": "Pupitre", "version": "0.1.0"},
                 "capabilities": {"experimentalApi": True}})  # requis pour l'outil « prochaine etape »
             if "result" not in rep:
                 raise RuntimeError("Échec de l’initialisation du moteur Codex.")
@@ -550,7 +577,7 @@ _version = {"quand": 0.0, "info": None, "en_cours": False}
 
 
 def delai_maj_heures() -> float:
-    valeur = os.environ.get("CHAT_CODEX_DELAI_MAJ_HEURES")
+    valeur = reglage("DELAI_MAJ_HEURES")
     try:
         if not valeur:
             fichier = RACINE / "reglages.json"
@@ -690,7 +717,7 @@ def rafraichir_path():
 def codex_present() -> bool:
     if MOTEUR_PRIVE:
         return True
-    if os.environ.get("CHAT_CODEX_SANS_CODEX") == "1":  # essais : fait comme si Codex CLI manquait
+    if reglage("SANS_CODEX") == "1":  # essais : fait comme si Codex CLI manquait
         return False
     if shutil.which("codex") is None:
         rafraichir_path()
@@ -712,7 +739,7 @@ def installer_version(version: str):
 
 
 def maj_auto_voulue() -> bool:
-    valeur = os.environ.get("CHAT_CODEX_MAJ_AUTO")
+    valeur = reglage("MAJ_AUTO")
     if valeur is None:
         try:
             valeur = json.loads((RACINE / "reglages.json").read_text(encoding="utf-8-sig")).get("maj_auto", True)
@@ -937,9 +964,9 @@ async def image(request: Request):
 # ---------------------------------------------------------------- dictee
 # La transcription utilise un modèle installé localement.
 MAX_SON = 25 * 1024 * 1024
-MODELE_DICTEE = os.environ.get("CHAT_CODEX_DICTEE_MODELE", "medium")
-LANGUE_DICTEE = os.environ.get("CHAT_CODEX_DICTEE_LANGUE", "").strip() or None
-VOCABULAIRE = os.environ.get("CHAT_CODEX_DICTEE_VOCABULAIRE", "").strip() or None
+MODELE_DICTEE = reglage("DICTEE_MODELE", "medium")
+LANGUE_DICTEE = reglage("DICTEE_LANGUE", "").strip() or None
+VOCABULAIRE = reglage("DICTEE_VOCABULAIRE", "").strip() or None
 SIGNATURES_SON = (b"\x1a\x45\xdf\xa3", b"OggS", b"RIFF")  # WebM (micro du navigateur), Ogg, WAV
 _dictee = {"modele": None, "appareil": None, "verrou": threading.Lock()}
 
@@ -1100,7 +1127,7 @@ async def pont(ws: WebSocket):
 app.mount("/static", StaticFiles(directory=RACINE / "static"), name="static")
 
 
-FICHIER_PID = RACINE / ("chat-codex.pid" if PORT == 8420 else f"chat-codex-{PORT}.pid")
+FICHIER_PID = RACINE / ("pupitre.pid" if PORT == 8420 else f"pupitre-{PORT}.pid")
 INSTANCE = secrets.token_hex(32)
 SOURCES = [Path(__file__), RACINE / "static" / "app.js", RACINE / "static" / "index.html", RACINE / "static" / "style.css"]
 
@@ -1156,24 +1183,25 @@ def alerter(texte: str, code="demarrage", reparer_port=False):
         import ctypes
         outil = RACINE / "Reserver-le-port.bat"
         if reparer_port and outil.is_file():
-            oui = ctypes.windll.user32.MessageBoxW(None, texte + "\n\nRéserver le port maintenant ?", "Chat pour Codex", 0x34) == 6
+            oui = ctypes.windll.user32.MessageBoxW(None, texte + "\n\nRéserver le port maintenant ?", "Pupitre", 0x34) == 6
             if oui:
                 os.startfile(outil)
         else:
-            ctypes.windll.user32.MessageBoxW(None, texte, "Chat pour Codex", 0x30)
+            ctypes.windll.user32.MessageBoxW(None, texte, "Pupitre", 0x30)
 
 
 PORTS_SECOURS = (18420, 28420, 38420)  # eloignes les uns des autres : Windows reserve par blocs de 100
-PORT_IMPOSE = "CHAT_CODEX_PORT" in os.environ  # port impose (essais)
-if os.environ.get("CHAT_CODEX_SECOURS"):  # essais : ports de secours choisis
-    PORTS_SECOURS = tuple(int(p) for p in os.environ["CHAT_CODEX_SECOURS"].split(","))
-SECOURS_PERMIS = not PORT_IMPOSE or bool(os.environ.get("CHAT_CODEX_SECOURS"))
+PORT_IMPOSE = reglage("PORT") is not None  # port impose (essais)
+secours_configures = reglage("SECOURS")
+if secours_configures:  # essais : ports de secours choisis
+    PORTS_SECOURS = tuple(int(p) for p in secours_configures.split(","))
+SECOURS_PERMIS = not PORT_IMPOSE or bool(secours_configures)
 
 
 def changer_port(port: int):
     global PORT, FICHIER_PID
     PORT = port
-    FICHIER_PID = RACINE / ("chat-codex.pid" if PORT == 8420 else f"chat-codex-{PORT}.pid")
+    FICHIER_PID = RACINE / ("pupitre.pid" if PORT == 8420 else f"pupitre-{PORT}.pid")
 
 
 def relancer_instance() -> bool | None:
@@ -1225,7 +1253,7 @@ def lancer():
                     raise RuntimeError(message_port_reserve())
             if not lie:
                 if remplacer is None:
-                    raise RuntimeError(f"Le port {PORT} est occupé. Choisis un autre CHAT_CODEX_PORT.")
+                    raise RuntimeError(f"Le port {PORT} est occupé. Choisis un autre PUPITRE_PORT.")
                 if not remplacer:
                     if "--sans-navigateur" not in sys.argv:
                         ouvrir_fenetre()
@@ -1243,7 +1271,7 @@ def lancer():
                     raise RuntimeError("Le port est encore occupé après la demande de relance.")
         marqueur = json.dumps({"pid": os.getpid(), "instance": INSTANCE})
         FICHIER_PID.write_text(marqueur, encoding="utf-8")
-        print(f"Chat local Codex : http://{HOTE}:{PORT}  (ferme la fenêtre du chat pour arrêter)")
+        print(f"Pupitre : http://{HOTE}:{PORT}  (ferme la fenêtre du chat pour arrêter)")
         try:
             SERVEUR = uvicorn.Server(uvicorn.Config(app, host=HOTE, port=PORT, log_level="warning"))
             # Le lanceur garde le port réservé jusqu'au retrait de son propre marqueur.

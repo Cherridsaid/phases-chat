@@ -1,4 +1,6 @@
-# Chat pour Codex
+# Pupitre
+
+un chat local pour Codex CLI
 
 Client Windows indépendant pour le moteur local de Codex. Donne une consigne dans le chat, laisse Codex travailler dans le dossier choisi et retrouve les commandes, fichiers et images produits dans le même fil.
 
@@ -6,7 +8,7 @@ Client Windows indépendant pour le moteur local de Codex. Donne une consigne da
 
 > Version Windows en préparation pour la revue avant publication.
 
-![Aperçu de Chat pour Codex dans un atelier de démonstration](docs/apercu.png)
+![Aperçu de Pupitre dans un atelier de démonstration](docs/apercu.png)
 
 *Aperçu avec un compte, un dossier et une conversation de démonstration fictifs.*
 
@@ -19,14 +21,16 @@ Client Windows indépendant pour le moteur local de Codex. Donne une consigne da
 
 ## Installer et démarrer
 
-1. Télécharge le dépôt (bouton **Code**, puis **Download ZIP**) et décompresse-le. Le ZIP contient un dossier qui porte le même nom que lui : c'est ce dossier intérieur, celui où se trouve `Lancer-Chat-Codex.bat`, qu'il faut garder.
-2. Double-clique sur `Lancer-Chat-Codex.bat` **dans ce dossier**. Au premier lancement, il crée l'environnement Python (`.venv`), installe les dépendances, puis ouvre l'application dans sa fenêtre.
+1. Télécharge le dépôt (bouton **Code**, puis **Download ZIP**) et décompresse-le. Le ZIP contient un dossier qui porte le même nom que lui : c'est ce dossier intérieur, celui où se trouve `Lancer-Pupitre.bat`, qu'il faut garder.
+2. Double-clique sur `Lancer-Pupitre.bat` **dans ce dossier**. Au premier lancement, il crée l'environnement Python (`.venv`), installe les dépendances, puis ouvre l'application dans sa fenêtre.
 3. Pour un raccourci sur le Bureau, crée un raccourci vers ce fichier. Ne déplace pas le `.bat` lui-même : il a besoin des fichiers qui l'entourent.
 4. Pour le garder dans la barre des tâches : pendant qu'il est ouvert, clic droit sur son icône, puis « Épingler à la barre des tâches ». Un clic sur cette icône relance ensuite le chat.
 
 Fermer la fenêtre pendant que Codex travaille ne coupe pas le travail : il se termine en arrière-plan, puis le chat s'arrête. Au lancement suivant, le chat rouvre la dernière session affichée.
 
-Si le lanceur s'arrête sur un message, il indique ce qui manque : Python, Codex ou l'accès à PyPI. Si l'application s'ouvre mais que le moteur ne démarre pas, la cause s'affiche dans la fenêtre et dans `chat-codex.log`, dans le dossier de l'application.
+Si tu avais épinglé l’ancienne version, détache son icône. Ouvre Pupitre et épingle sa nouvelle icône.
+
+Si le lanceur s'arrête sur un message, il indique ce qui manque : Python, Codex ou l'accès à PyPI. Si l'application s'ouvre mais que le moteur ne démarre pas, la cause s'affiche dans la fenêtre et dans `pupitre.log`, dans le dossier de l'application.
 
 **Réparations automatiques.** Si le moteur Codex s'arrête en cours de route, le chat le relance tout seul (trois fois au plus en cinq minutes) et le signale. S'il manque un module Python, il le dit dans une fenêtre au lieu de rester muet. Quand une réparation demande ton accord, un bandeau l'explique avec un bouton « Réparer » ou « Relancer le moteur ». Le menu de compte, en bas à gauche, a une entrée « Diagnostic » : port utilisé, état du moteur et pannes récentes, avec la date et ce qui a été réparé.
 
@@ -40,17 +44,19 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe serveur.py
 ```
 
-Le serveur écoute sur `127.0.0.1`, sur le port `8420` par défaut. Pour ouvrir une deuxième copie de l'application, choisis un autre port avec `CHAT_CODEX_PORT`. Choisis ensuite ton dossier de travail dans l'interface et ouvre une session.
+Le serveur écoute sur `127.0.0.1`, sur le port `8420` par défaut. Pour ouvrir une deuxième copie de l'application, choisis un autre port avec `PUPITRE_PORT`. Choisis ensuite ton dossier de travail dans l'interface et ouvre une session.
 
 Le menu du modèle décrit les niveaux de raisonnement disponibles et indique le niveau par défaut du modèle. Les niveaux avancés **Max** et **Ultra**, lorsqu'ils sont proposés, consomment le quota plus rapidement.
 
+Les anciens réglages `CHAT_CODEX_*` restent utilisables. Chaque variable `PUPITRE_*` correspondante a priorité. Au premier lancement, Pupitre reprend le dossier `%LOCALAPPDATA%\ChatCodex` sous le nom `Pupitre`. Si Windows refuse, Pupitre le signale et continue avec les données existantes.
+
 ## Mettre à jour Codex CLI
 
-Codex CLI se met à jour tout seul : au lancement, au plus une fois par jour, avant le démarrage du moteur. Le chat passe par npm si Codex a été installé avec Node.js, sinon par l'installateur de Windows. Chaque mise à jour est notée dans « Diagnostic ». Pour la couper, mets `"maj_auto": false` dans `reglages.json` (ou `CHAT_CODEX_MAJ_AUTO=0`).
+Codex CLI se met à jour tout seul : au lancement, au plus une fois par jour, avant le démarrage du moteur. Le chat passe par npm si Codex a été installé avec Node.js, sinon par l'installateur de Windows. Chaque mise à jour est notée dans « Diagnostic ». Pour la couper, mets `"maj_auto": false` dans `reglages.json` (ou `PUPITRE_MAJ_AUTO=0`).
 
 La carte de version lit la version installée et consulte le registre npm pour connaître la dernière publication. Son bouton de mise à jour installe la version indiquée de `@openai/codex` avec npm. Cette opération modifie aussi le Codex CLI global utilisé dans ton terminal. Termine ton travail avant de lancer la mise à jour, qui redémarre le moteur local.
 
-Pour imposer un délai après chaque publication, copie `reglages.example.json` vers `reglages.json` et règle `delai_maj_heures`. La valeur par défaut est `0`. La variable `CHAT_CODEX_DELAI_MAJ_HEURES` a priorité sur le fichier.
+Pour imposer un délai après chaque publication, copie `reglages.example.json` vers `reglages.json` et règle `delai_maj_heures`. La valeur par défaut est `0`. La variable `PUPITRE_DELAI_MAJ_HEURES` a priorité sur le fichier.
 
 ## Se connecter
 
@@ -77,10 +83,10 @@ L'interface et les consignes intégrées sont en français. La dictée est facul
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install faster-whisper==1.1.1
-.\.venv\Scripts\python.exe -c "import os; from faster_whisper.utils import download_model; print(download_model(os.environ.get('CHAT_CODEX_DICTEE_MODELE', 'medium')))"
+.\.venv\Scripts\python.exe -c "from serveur import MODELE_DICTEE; from faster_whisper.utils import download_model; print(download_model(MODELE_DICTEE))"
 ```
 
-Configure si besoin `CHAT_CODEX_DICTEE_MODELE`, `CHAT_CODEX_DICTEE_LANGUE` et `CHAT_CODEX_DICTEE_VOCABULAIRE` dans le fichier local. La langue est détectée automatiquement quand le réglage est vide. Choisis par exemple `fr` pour forcer le français. Avec un vocabulaire vide, la dictée utilise le modèle sans liste personnalisée.
+Configure si besoin `PUPITRE_DICTEE_MODELE`, `PUPITRE_DICTEE_LANGUE` et `PUPITRE_DICTEE_VOCABULAIRE` dans le fichier local. La langue est détectée automatiquement quand le réglage est vide. Choisis par exemple `fr` pour forcer le français. Avec un vocabulaire vide, la dictée utilise le modèle sans liste personnalisée.
 
 Les polices sont demandées à Google Fonts par le navigateur, une fois l'interface lancée, pour ne pas retarder son affichage. Sans accès à Google Fonts, le texte utilise les polices du système et les icônes peuvent apparaître sous forme de mots. L'affichage peut inclure des images web citées dans les réponses. Le moteur communique avec le service du modèle choisi.
 
@@ -98,7 +104,7 @@ Ce test vérifie les protections du pont local sans utiliser le moteur connecté
 
 ## Projet indépendant
 
-Chat pour Codex est un projet indépendant. Il n'est ni affilié à OpenAI, ni approuvé ou soutenu par OpenAI. « Codex », « ChatGPT » et « OpenAI » sont des marques d'OpenAI, citées ici uniquement pour indiquer avec quel moteur l'application fonctionne. L'application n'inclut ni le moteur Codex ni aucun logo d'OpenAI : chaque utilisateur installe Codex lui-même et l'utilise avec son propre compte, selon les conditions d'OpenAI.
+Pupitre est un projet indépendant. Il n'est ni affilié à OpenAI, ni approuvé ou soutenu par OpenAI. « Codex », « ChatGPT » et « OpenAI » sont des marques d'OpenAI, citées ici uniquement pour indiquer avec quel moteur l'application fonctionne. L'application n'inclut ni le moteur Codex ni aucun logo d'OpenAI : chaque utilisateur installe Codex lui-même et l'utilise avec son propre compte, selon les conditions d'OpenAI.
 
 Le code et la documentation ont été écrits avec l'assistance d'outils d'intelligence artificielle, puis relus et testés.
 
