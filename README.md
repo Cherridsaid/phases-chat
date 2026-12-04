@@ -110,6 +110,39 @@ Phases-Chat est un projet indépendant. Il n'est ni affilié à OpenAI, ni appro
 
 Le code et la documentation ont été écrits avec l'assistance d'outils d'intelligence artificielle, puis relus et testés.
 
+## Crédits
+
+Phases-Chat s'appuie sur le travail d'autres projets libres. Merci à leurs auteurs.
+
+**Inclus dans ce dépôt** (dossier `static/vendor/`, avec le texte de chaque licence) :
+
+| Composant | Version | Auteurs | Licence |
+| --- | --- | --- | --- |
+| [React](https://github.com/facebook/react) et React DOM | 18.3.1 | Facebook, Inc. et ses affiliés | [MIT](static/vendor/LICENSE-react.txt) |
+| [Tailwind CSS](https://github.com/tailwindlabs/tailwindcss) | 3.4.17 | Tailwind Labs, Inc. | [MIT](static/vendor/LICENSE-tailwindcss.txt) |
+| [HTM](https://github.com/developit/htm) | non indiquée dans le fichier | projet developit/htm | [Apache 2.0](static/vendor/LICENSE-htm.txt) |
+
+**Installés sur ton PC par le lanceur** (non inclus dans ce dépôt) :
+
+| Composant | Version | Auteurs | Licence |
+| --- | --- | --- | --- |
+| [FastAPI](https://github.com/fastapi/fastapi) | 0.141.1 | Sebastián Ramírez | MIT |
+| [Uvicorn](https://github.com/encode/uvicorn) | 0.32.1 | Tom Christie, Marcelo Trylesinski | BSD 3 clauses |
+| [websockets](https://github.com/python-websockets/websockets) | 16.0 | Aymeric Augustin | BSD 3 clauses |
+| [faster-whisper](https://github.com/SYSTRAN/faster-whisper), facultatif, pour la dictée | 1.1.1 | SYSTRAN | MIT |
+
+**Chargés par ton navigateur depuis Google Fonts** (non inclus dans ce dépôt) :
+
+| Police ou icônes | Auteurs | Licence |
+| --- | --- | --- |
+| [Bricolage Grotesque](https://github.com/ateliertriay/bricolage) | Atelier Triay | SIL Open Font License 1.1 |
+| [IBM Plex Sans et IBM Plex Mono](https://github.com/IBM/plex) | IBM | SIL Open Font License 1.1 |
+| [Material Symbols](https://github.com/google/material-design-icons) | Google | Apache 2.0 |
+
+**Moteur** : [Codex CLI](https://github.com/openai/codex), d'OpenAI, sous licence Apache 2.0. Il n'est pas inclus : chacun l'installe et l'utilise avec son propre compte.
+
+Ces mentions sont des remerciements. Aucun de ces auteurs n'est associé à Phases-Chat ni ne le soutient.
+
 ## Licence
 
 Le code et la documentation du projet sont publiés sous [licence MIT](LICENSE) : tu peux les utiliser, les modifier et les redistribuer librement, à condition de conserver la mention de droit d'auteur et le texte de la licence. Les bibliothèques incluses gardent leurs licences [React et React DOM](static/vendor/LICENSE-react.txt), [Tailwind CSS](static/vendor/LICENSE-tailwindcss.txt) et [HTM](static/vendor/LICENSE-htm.txt).
